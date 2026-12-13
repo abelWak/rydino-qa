@@ -820,6 +820,7 @@ p{margin:0}
   </div>
   <p class="hint">Prototype with example places and prices. Tap through it like a real app.</p>
   <div class="phone" id="phone"></div>
+  <p class="demo" id="cstat" role="status"></p>
 </div>
 
 <script>/* @preserve
@@ -1027,7 +1028,7 @@ const LOGO_D='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALkAAAAjCAYAAADIUKt5
 const CAR_D='M5 18l4-9a3 3 0 0 1 3-2h20a3 3 0 0 1 3 2l4 9v7h-5v-3H10v3H5zM12 10l-2.5 6h25L33 10z';
 const CARICON=`<svg class="cardot" viewBox="0 0 44 30" aria-hidden="true"><path d="${CAR_D}" fill="currentColor"/><circle cx="12" cy="19" r="2" fill="var(--surface)"/><circle cx="32" cy="19" r="2" fill="var(--surface)"/></svg>`;
 function header(sub){return `<div class="bar"><span class="logo"><img class="lg-l" src="${LOGO}" alt="Rydino" width="107" height="20"><img class="lg-d" src="${LOGO_D}" alt="" width="107" height="20" aria-hidden="true"></span><span class="tag">${sub}</span></div>`;}
-function clearTimer(o){if(o.timer){clearInterval(o.timer);clearTimeout(o.timer);o.timer=null;}}
+function clearTimer(o){if(o.timer){clearInterval(o.timer);clearTimeout(o.timer);o.timer=null;}if(o.poll){clearInterval(o.poll);o.poll=null;}}
 
 function render(){ if(!ACCT[mode].in){renderAuth();return;} mode==='rider'?renderRider():renderDriver(); bindNav(); }
 
@@ -1060,6 +1061,9 @@ function pmIcon(p){return `<span class="pmi ${p.kind}">${p.kind==='apple'?'Pay':
 function payOf(id){return PAYMENTS.find(p=>p.id===id)||PAYMENTS[1];}
 
 /* ---------- accounts, history and storage ---------- */
+const SB={url:'https://fpznsafttsueepcizetj.supabase.co',key:'sb_publishable_J7gjCoHHWvyYnhALE-isjQ_0b-65pOt'};
+const CLOUD={on:false,uid:null,tok:null,ref:null,exp:0,err:''};
+const SES_KEY='rydino_sb_session';
 const LS_KEY='rydino_proto_v2';
 const ACCT={rider:{in:false,name:'',phone:'',since:Date.now()},driver:{in:false,name:'',phone:'',since:Date.now()}};
 const HIST=[];
@@ -1098,23 +1102,94 @@ function seedAll(){
   const t=new Date();D.trips[0].ts=new Date(t.getFullYear(),t.getMonth(),t.getDate(),Math.min(8,t.getHours()),10).getTime();
   D.trips[1].ts=new Date(t.getFullYear(),t.getMonth(),t.getDate(),Math.min(9,t.getHours()),5).getTime();
 }
-function saveStore(){try{localStorage.setItem(LS_KEY,JSON.stringify({acct:ACCT,hist:HIST,dtrips:D.trips}));}catch(e){}}
+function saveStore(){try{localStorage.setItem(LS_KEY,JSON.stringify({acct:ACCT,hist:HIST,dtrips:D.trips}));}catch(e){}cloudProfilesSoon();}
 (function loadStore(){
   let s=null;try{s=JSON.parse(localStorage.getItem(LS_KEY)||'null');}catch(e){}
   if(s&&s.hist&&s.dtrips){Object.assign(ACCT.rider,s.acct.rider);Object.assign(ACCT.driver,s.acct.driver);HIST.push(...s.hist);D.trips=s.dtrips;}
   else{seedAll();saveStore();}
 })();
 function addRiderTrip(d,r,bk,disc,pm){
-  const e={id:'t'+Date.now(),ts:Date.now(),dest:Object.assign({},d),ride:r.id,rideName:r.name,trip:bk.trip,airport:bk.airport,
+  const e={id:R.cloud||'t'+Date.now(),ts:Date.now(),dest:Object.assign({},d),ride:r.id,rideName:r.name,trip:bk.trip,airport:bk.airport,
     promoCode:disc?R.promoCode:'',disc,total:bk.total-disc,pm:pm.kind==='cash'?'Cash':pm.label,status:'completed',rating:0,driver:R.driver.name};
   HIST.unshift(e);saveStore();return e.id;
 }
 function addCancelled(){
   if(!R.dest)return;const r=RIDES.find(x=>x.id===R.ride);const bk=breakdown(R.dest.mi,r.mult,R.dest.airport);
-  HIST.unshift({id:'t'+Date.now(),ts:Date.now(),dest:Object.assign({},R.dest),ride:r.id,rideName:r.name,trip:bk.trip,airport:bk.airport,promoCode:'',disc:0,total:0,pm:payOf(R.pay).label,status:'cancelled',rating:0,driver:''});
+  HIST.unshift({id:R.cloud||'t'+Date.now(),ts:Date.now(),dest:Object.assign({},R.dest),ride:r.id,rideName:r.name,trip:bk.trip,airport:bk.airport,promoCode:'',disc:0,total:0,pm:payOf(R.pay).label,status:'cancelled',rating:0,driver:''});
   saveStore();
 }
-function setRating(id,n){const e=HIST.find(x=>x.id===id);if(e){e.rating=n;saveStore();}}
+function setRating(id,n){const e=HIST.find(x=>x.id===id);if(e){e.rating=n;saveStore();}if(isUuid(id))cloudPatch(id,{rating:n});}
+
+/* ---------- cloud database (Supabase) ----------
+   Plain fetch calls, no library. If the cloud cannot be reached the app falls back to the offline demo. */
+function isUuid(s){return /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(String(s||''));}
+function cloudStat(){const el=document.getElementById('cstat');if(!el)return;
+  el.textContent=CLOUD.on?'● Connected to the Rydino cloud (test database)':'○ Offline demo mode: nothing is saved to the cloud';}
+function saveSes(j){
+  CLOUD.tok=j.access_token;CLOUD.ref=j.refresh_token;CLOUD.exp=j.expires_at||Math.floor(Date.now()/1000)+(j.expires_in||3600);
+  if(j.user&&j.user.id)CLOUD.uid=j.user.id;
+  try{localStorage.setItem(SES_KEY,JSON.stringify({access_token:CLOUD.tok,refresh_token:CLOUD.ref,expires_at:CLOUD.exp,user:{id:CLOUD.uid}}));}catch(e){}
+}
+async function authCall(path,body){
+  const r=await fetch(SB.url+'/auth/v1/'+path,{method:'POST',headers:{apikey:SB.key,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!r.ok)throw new Error('auth '+r.status);return r.json();
+}
+async function newAnon(){saveSes(await authCall('signup',{data:{}}));}
+async function ensureTok(){
+  if(CLOUD.exp>Date.now()/1000+60)return;
+  try{const s=JSON.parse(localStorage.getItem(SES_KEY)||'null');   // another window may have refreshed already
+    if(s&&s.expires_at>Date.now()/1000+60){CLOUD.tok=s.access_token;CLOUD.ref=s.refresh_token;CLOUD.exp=s.expires_at;return;}}catch(e){}
+  saveSes(await authCall('token?grant_type=refresh_token',{refresh_token:CLOUD.ref}));
+}
+async function api(method,path,body,prefer){
+  if(!CLOUD.on)throw new Error('offline');
+  await ensureTok();
+  const hd={apikey:SB.key,Authorization:'Bearer '+CLOUD.tok,'Content-Type':'application/json'};if(prefer)hd.Prefer=prefer;
+  const r=await fetch(SB.url+'/rest/v1/'+path,{method,headers:hd,body:body?JSON.stringify(body):undefined});
+  if(!r.ok)throw new Error('db '+r.status+' '+(await r.text()).slice(0,120));
+  const t=await r.text();return t?JSON.parse(t):null;
+}
+function cloudPatch(id,obj){if(!CLOUD.on)return Promise.resolve();return api('PATCH','rides?id=eq.'+id,obj,'return=minimal').catch(()=>{});}
+let _pt=null;
+function cloudProfilesSoon(){if(!CLOUD.on)return;clearTimeout(_pt);_pt=setTimeout(()=>{
+  ['rider','driver'].forEach(role=>{const a=ACCT[role];if(a.in)api('POST','profiles?on_conflict=id,role',{id:CLOUD.uid,role,name:a.name,phone:a.phone},'resolution=merge-duplicates,return=minimal').catch(()=>{});});},600);}
+function destFromRow(r){const p=PLACES.find(x=>x.name===r.dest_name);if(p)return Object.assign({},p);
+  return {name:r.dest_name,lat:r.dest_lat,lng:r.dest_lng,x:189.5,y:119.5,mi:+r.miles,airport:+r.airport_fee>0};}
+function reqFromRow(r){const rc=driverReceipt(+r.trip_fare+ +r.airport_fee);
+  return {id:r.id,dest:destFromRow(r),pickup:r.pickup_name||'Midtown, Houston',toPickup:1.4,rc,pay:Math.round(rc.take*100)/100,riderName:r.rider_name||'Rider'};}
+async function cloudRequestRide(){
+  const d=R.dest,r=RIDES.find(x=>x.id===R.ride),bk=breakdown(d.mi,r.mult,d.airport),disc=Math.min(R.promo,bk.total-1);
+  const rows=await api('POST','rides',{rider_name:ACCT.rider.name,pickup_name:PICKUP.name,dest_name:d.name,dest_lat:d.lat,dest_lng:d.lng,miles:d.mi,
+    ride_type:r.name,trip_fare:bk.trip,airport_fee:bk.airport,promo_code:disc?R.promoCode:null,discount:disc,total:bk.total-disc,payment:payOf(R.pay).label,status:'requested'},'return=representation');
+  return rows[0];
+}
+async function pullHistory(){
+  const rows=await api('GET',`rides?or=(rider_id.eq.${CLOUD.uid},driver_id.eq.${CLOUD.uid})&select=*&order=created_at.desc&limit=100`);
+  let n=0;
+  rows.forEach(r=>{
+    if(r.rider_id===CLOUD.uid&&(r.status==='completed'||(r.status==='cancelled'&&r.driver_name))&&!HIST.some(x=>x.id===r.id)){
+      const ride=RIDES.find(x=>x.name===r.ride_type)||RIDES[0];
+      HIST.push({id:r.id,ts:Date.parse(r.created_at),dest:destFromRow(r),ride:ride.id,rideName:r.ride_type,trip:+r.trip_fare,airport:+r.airport_fee,
+        promoCode:r.promo_code||'',disc:+r.discount,total:r.status==='cancelled'?0:+r.total,pm:r.payment,status:r.status,rating:r.rating||0,driver:r.driver_name||''});n++;}
+    if(r.driver_id===CLOUD.uid&&r.status==='completed'&&!D.trips.some(x=>x.id===r.id)){
+      const rc=driverReceipt(+r.trip_fare+ +r.airport_fee);
+      D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:Math.round(rc.take*100)/100});n++;}
+  });
+  HIST.sort((a,b)=>b.ts-a.ts);
+  if(n){saveStore();if(['history','daccount','dhistory','account'].includes(mode==='rider'?R.step:D.step))render();}
+}
+async function cloudInit(){
+  try{
+    let s=null;try{s=JSON.parse(localStorage.getItem(SES_KEY)||'null');}catch(e){}
+    if(s&&s.refresh_token){
+      CLOUD.tok=s.access_token;CLOUD.ref=s.refresh_token;CLOUD.exp=s.expires_at||0;CLOUD.uid=s.user&&s.user.id;
+      if(CLOUD.exp<=Date.now()/1000+60){try{await ensureTok();}catch(e){await newAnon();}}
+    }else await newAnon();
+    CLOUD.on=true;cloudStat();cloudProfilesSoon();
+    await pullHistory();
+  }catch(e){CLOUD.on=false;CLOUD.err=String(e&&e.message||e);cloudStat();}
+}
+
 
 /* ---------- bottom tabs ---------- */
 const ICON={
@@ -1356,10 +1431,25 @@ function renderRider(){
   if(s==='searching'){
     phone.innerHTML=header('Finding a driver')+`<div class="screen">
       <div class="map">${mapSVG({from:PICKUP,to:R.dest,showRoute:true})}</div>
-      <div class="sheet center"><div class="spin" aria-hidden="true"></div><h2>Finding your driver</h2><p class="muted">Contacting drivers near ${PICKUP.name}</p>
+      <div class="sheet center"><div class="spin" aria-hidden="true"></div><h2>Finding your driver</h2><p class="muted" id="smsg">Contacting drivers near ${PICKUP.name}</p>
+      <button class="btn dark" id="demo" style="display:none">Use a demo driver instead</button>
       <button class="btn ghost" id="cancel">Cancel request</button></div></div>`;
-    document.getElementById('cancel').onclick=()=>{clearTimer(R);R.step='options';render();};
-    clearTimer(R);R.timer=setTimeout(()=>{R.step='pickup';R.eta=4;render();},2200);
+    clearTimer(R);R.req=null;
+    const goDemo=()=>{clearTimer(R);R.req=null;R.cloud=null;R.step='pickup';R.eta=4;render();};
+    document.getElementById('cancel').onclick=()=>{clearTimer(R);R.req=null;if(R.cloud){cloudPatch(R.cloud,{status:'cancelled'});R.cloud=null;}R.step='options';render();};
+    document.getElementById('demo').onclick=()=>{if(R.cloud)cloudPatch(R.cloud,{status:'cancelled'});goDemo();};
+    if(CLOUD.on){
+      const tk=R.req={};
+      cloudRequestRide().then(row=>{
+        if(R.req!==tk){cloudPatch(row.id,{status:'cancelled'});return;}
+        R.cloud=row.id;
+        R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status,driver_name`))[0];
+          if(x&&x.status==='accepted'){clearTimer(R);R.req=null;R.driver=Object.assign({},DRIVERS[0],{name:x.driver_name||'Your driver'});R.step='pickup';R.eta=4;render();}}catch(e){}},2000);
+      }).catch(()=>{if(R.req===tk){const m=document.getElementById('smsg');if(m)m.textContent='Could not reach the Rydino cloud. Using a demo driver.';R.timer=setTimeout(goDemo,1500);}});
+      setTimeout(()=>{const b=document.getElementById('demo');if(b&&R.step==='searching'){b.style.display='';const m=document.getElementById('smsg');if(m)m.textContent='No drivers online yet. We will keep looking.';}},15000);
+    }else{
+      R.timer=setTimeout(()=>{R.step='pickup';R.eta=4;render();},2200);
+    }
   }
   if(s==='pickup'){
     const dr=R.driver;
@@ -1367,18 +1457,21 @@ function renderRider(){
       <div class="map" id="mapbox">${mapSVG({from:PICKUP,to:R.dest,showRoute:false,carAt:{x:189.5,y:169.5,lat:PICKUP.lat+0.0085,lng:PICKUP.lng+0.011}})}</div>
       <div class="sheet">
         <div class="row"><h2 class="grow" id="etatxt">Arriving in ${R.eta} min</h2><span class="pill">Confirmed</span></div>
-        <div class="row"><div class="avatar">MT</div><div class="grow"><b>${dr.name}</b> · ★ ${dr.rating}<p class="muted">${dr.car}</p></div><span class="plate">${dr.plate}</span></div>
+        <div class="row"><div class="avatar">${initials(dr.name)}</div><div class="grow"><b>${esc(dr.name)}</b> · ★ ${dr.rating}<p class="muted">${dr.car}</p></div><span class="plate">${dr.plate}</span></div>
         <div class="field"><span class="sq"></span><div class="grow"><div class="muted">Going to</div>${R.dest.name}</div></div>
-        <div class="row"><button class="btn ghost" id="cancel">Cancel ride</button><button class="btn dark" id="start">Demo: driver arrived</button></div>
+        <div class="row"><button class="btn ghost" id="cancel">Cancel ride</button>${R.cloud?'':'<button class="btn dark" id="start">Demo: driver arrived</button>'}</div>
       </div></div>`;
-    document.getElementById('cancel').onclick=()=>{clearTimer(R);addCancelled();R.step='home';render();};
-    document.getElementById('start').onclick=()=>{R.step='trip';render();};
+    document.getElementById('cancel').onclick=()=>{clearTimer(R);if(R.cloud)cloudPatch(R.cloud,{status:'cancelled'});addCancelled();R.cloud=null;R.step='home';render();};
+    const stb=document.getElementById('start');if(stb)stb.onclick=()=>{R.step='trip';render();};
     clearTimer(R);
     const mv=carMover('approach');let t=0;
     R.timer=setInterval(()=>{t+=1;const k=Math.min(1,t/20);
       mv(k);
       const e=Math.max(1,Math.ceil(4*(1-k)));const et=document.getElementById('etatxt');if(et)et.textContent=k>=1?'Your driver has arrived':`Arriving in ${e} min`;
-      if(k>=1){clearTimer(R);}},200);
+      if(k>=1){clearInterval(R.timer);R.timer=null;}},200);
+    if(R.cloud)R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status`))[0];
+      if(x&&x.status==='in_progress'){clearTimer(R);R.step='trip';render();}
+      else if(x&&x.status==='cancelled'){clearTimer(R);R.cloud=null;R.step='home';render();}}catch(e){}},2000);
   }
   if(s==='trip'){
     const d=R.dest;
@@ -1389,7 +1482,7 @@ function renderRider(){
         <div class="prog" aria-hidden="true"><div id="bar"></div></div>
         <div class="stats"><div class="stat"><b id="smi">0.0</b><span>miles driven</span></div><div class="stat"><b id="sfare">${money(PRICING.base)}</b><span>fare so far</span></div><div class="stat"><b>${d.mi}</b><span>total miles</span></div></div>
         <p class="muted">Heading to ${d.name}. Share this trip with a friend: coming later.</p>
-        <button class="btn dark" id="skip">Demo: skip to arrival</button>
+        ${R.cloud?'<p class="muted">Your driver will end the trip when you arrive.</p>':'<button class="btn dark" id="skip">Demo: skip to arrival</button>'}
       </div></div>`;
     clearTimer(R);
     const mv=carMover('route');let t=0;const total=100;
@@ -1398,9 +1491,11 @@ function renderRider(){
       document.getElementById('smi').textContent=(d.mi*k).toFixed(1);
       document.getElementById('sfare').textContent=money(Math.max(PRICING.base,fare(d.mi*k,RIDES.find(r=>r.id===R.ride).mult,d.airport)*0.9));
       document.getElementById('tleft').textContent=k>=1?'You have arrived':Math.max(1,Math.ceil(mins(d.mi)*(1-k)))+' min left';
-      if(k>=1){clearTimer(R);setTimeout(()=>{if(R.step==='trip'){R.step='done';render();}},700);}};
+      if(k>=1){clearInterval(R.timer);R.timer=null;if(!R.cloud)setTimeout(()=>{if(R.step==='trip'){R.step='done';render();}},700);}};
     R.timer=setInterval(tick,120);
-    document.getElementById('skip').onclick=()=>{clearTimer(R);R.step='done';render();};
+    if(R.cloud)R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status`))[0];
+      if(x&&x.status==='completed'){clearTimer(R);R.step='done';render();}}catch(e){}},2000);
+    const skb=document.getElementById('skip');if(skb)skb.onclick=()=>{clearTimer(R);R.step='done';render();};
   }
   if(s==='payment'){
     phone.innerHTML=header('Payment')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1">
@@ -1439,7 +1534,7 @@ function renderRider(){
       <button class="btn main" id="fin">${R.rating?'Submit rating':'Done'}</button>
     </div></div>`;
     phone.querySelectorAll('.star').forEach(b=>b.onclick=()=>{R.rating=+b.dataset.n;setRating(R.lastId,R.rating);renderRider();});
-    document.getElementById('fin').onclick=()=>{R.step='home';R.rating=0;R.dest=null;R.promo=0;R.promoCode='';R.promoMsg='';R.saved=false;R.lastId=null;render();};
+    document.getElementById('fin').onclick=()=>{R.step='home';R.rating=0;R.dest=null;R.promo=0;R.promoCode='';R.promoMsg='';R.saved=false;R.lastId=null;R.cloud=null;render();};
   }
 }
 
@@ -1455,14 +1550,24 @@ function renderDriver(){
     phone.innerHTML=header('Driver')+`<div class="screen">
       <div class="map">${mapSVG({from:DRV})}</div>
       <div class="sheet">
-        <div class="toggle"><div><h2>${on?'You are online':'You are offline'}</h2><p class="muted">${on?'Looking for ride requests nearby':'Go online to get ride requests'}</p></div>
+        <div class="toggle"><div><h2>${on?'You are online':'You are offline'}</h2><p class="muted">${on?(CLOUD.on?'Waiting for ride requests from riders':'Looking for ride requests nearby'):'Go online to get ride requests'}</p></div>
           <button class="sw" id="sw" role="switch" aria-checked="${on}" aria-label="Go online"></button></div>
+        ${on&&CLOUD.on?'<button class="btn ghost" id="demoreq">Send me a demo request</button>':''}
         ${earn}
         <h3>Today's trips</h3>
         <div>${todays.length?todays.map(t=>`<div class="hist"><span>${fmtWhen(t.ts)}</span><span>${money(t.pay)}</span></div>`).join(''):'<p class="muted">No trips yet today.</p>'}</div>
       </div></div>${navBar('driver','home')}`;
     document.getElementById('sw').onclick=()=>{clearTimer(D);D.step=on?'offline':'online';render();};
-    if(on){D.timer=setTimeout(()=>{const p=PLACES[Math.floor(Math.random()*PLACES.length)];D.req={dest:p,pickup:'Montrose, Houston',toPickup:1.4+Math.round(Math.random()*20)/10,rc:driverReceipt(breakdown(p.mi,1,p.airport).total),pay:0};D.req.pay=Math.round(D.req.rc.take*100)/100;D.step='request';render();},2500);}
+    const demoReq=()=>{const p=PLACES[Math.floor(Math.random()*PLACES.length)];D.req={dest:p,pickup:'Montrose, Houston',toPickup:1.4+Math.round(Math.random()*20)/10,rc:driverReceipt(breakdown(p.mi,1,p.airport).total),pay:0,riderName:'Amira K.'};D.req.pay=Math.round(D.req.rc.take*100)/100;D.step='request';render();};
+    const dq=document.getElementById('demoreq');if(dq)dq.onclick=()=>{clearTimer(D);demoReq();};
+    if(on&&!CLOUD.on)D.timer=setTimeout(demoReq,2500);
+    if(on&&CLOUD.on){D.skip=D.skip||[];
+      D.poll=setInterval(async()=>{try{
+        const since=new Date(Date.now()-120000).toISOString();
+        const rows=await api('GET',`rides?status=eq.requested&created_at=gte.${since}&select=*&order=created_at.asc&limit=10`);
+        const r=rows.find(x=>!D.skip.includes(x.id));
+        if(r&&D.step==='online'){clearTimer(D);D.req=reqFromRow(r);D.step='request';render();}
+      }catch(e){}},2500);}
   }
   if(s==='request'){
     const q=D.req;let left=15;
@@ -1476,9 +1581,15 @@ function renderDriver(){
         <div class="field"><span class="sq"></span><div class="grow"><div class="muted">Drop-off</div>${q.dest.name}</div></div>
         <div class="row"><button class="btn ghost" id="no">Decline</button><button class="btn main" id="yes">Accept</button></div>
       </div></div>`;
-    document.getElementById('no').onclick=()=>{clearTimer(D);D.step='online';render();};
-    document.getElementById('yes').onclick=()=>{clearTimer(D);D.step='toPickup';render();};
-    D.timer=setInterval(()=>{left--;const c=document.getElementById('cd');if(c)c.textContent=left+' s';if(left<=0){clearTimer(D);D.step='online';render();}},1000);
+    document.getElementById('no').onclick=()=>{clearTimer(D);if(q.id){D.skip=D.skip||[];D.skip.push(q.id);}D.step='online';render();};
+    document.getElementById('yes').onclick=async()=>{clearTimer(D);
+      if(q.id&&CLOUD.on){
+        try{const x=await api('PATCH',`rides?id=eq.${q.id}&status=eq.requested`,{status:'accepted',driver_id:CLOUD.uid,driver_name:ACCT.driver.name,accepted_at:new Date().toISOString()},'return=representation');
+          if(!x||!x.length){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();return;}
+          D.cloud=q.id;}catch(e){D.step='online';render();return;}
+      }
+      D.step='toPickup';render();};
+    D.timer=setInterval(()=>{left--;const c=document.getElementById('cd');if(c)c.textContent=left+' s';if(left<=0){clearTimer(D);if(q.id){D.skip=D.skip||[];D.skip.push(q.id);}D.step='online';render();}},1000);
   }
   if(s==='toPickup'){
     const q=D.req;
@@ -1486,12 +1597,14 @@ function renderDriver(){
       <div class="map">${mapSVG({from:DRV,to:q.dest,showRoute:false,carAt:DRV})}</div>
       <div class="sheet">
         <h2>Head to the rider</h2>
-        <div class="row"><div class="avatar">AK</div><div class="grow"><b>Amira K.</b> · ★ 4.8<p class="muted">${q.pickup} · ${q.toPickup} mi</p></div></div>
+        <div class="row"><div class="avatar">${initials(q.riderName||'Amira K.')}</div><div class="grow"><b>${esc(q.riderName||'Amira K.')}</b> · ★ 4.8<p class="muted">${q.pickup} · ${q.toPickup} mi</p></div></div>
         <button class="btn main" id="go">Start trip</button>
         <button class="btn ghost" id="cx">Cancel pickup</button>
       </div></div>`;
-    document.getElementById('go').onclick=()=>{D.step='trip';render();};
-    document.getElementById('cx').onclick=()=>{D.step='online';render();};
+    document.getElementById('go').onclick=()=>{if(D.cloud)cloudPatch(D.cloud,{status:'in_progress'});D.step='trip';render();};
+    document.getElementById('cx').onclick=()=>{if(D.cloud){cloudPatch(D.cloud,{status:'cancelled'});D.cloud=null;}D.step='online';render();};
+    if(D.cloud)D.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${D.cloud}&select=status`))[0];
+      if(x&&x.status==='cancelled'){clearTimer(D);D.cloud=null;D.step='online';render();}}catch(e){}},2000);
   }
   if(s==='trip'){
     const q=D.req,from=DRV;
@@ -1505,7 +1618,7 @@ function renderDriver(){
     const mv=carMover('route');let t=0;
     clearTimer(D);D.timer=setInterval(()=>{t++;const k=Math.min(1,t/80);mv(k);document.getElementById('dbar').style.width=(k*100)+'%';
       if(k>=1)clearTimer(D);},120);
-    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({id:'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});saveStore();D.step='done';render();};
+    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});if(D.cloud){cloudPatch(D.cloud,{status:'completed',completed_at:new Date().toISOString()});D.cloud=null;}saveStore();D.step='done';render();};
   }
   if(s==='done'){
     const rc=D.req.rc, bal=D.trips.reduce((a,t)=>a+t.pay,0)+SETASIDE*D.trips.length;
@@ -1533,13 +1646,13 @@ function setMode(m){
   clearTimer(R);clearTimer(D);mode=m;
   document.getElementById('tab-rider').setAttribute('aria-selected',m==='rider');
   document.getElementById('tab-driver').setAttribute('aria-selected',m==='driver');
-  if(m==='rider'&&['searching','pickup','trip'].includes(R.step))R.step='home';
-  if(m==='driver'&&['request','toPickup','trip'].includes(D.step))D.step='online';
+  if(m==='rider'&&!R.cloud&&['searching','pickup','trip'].includes(R.step))R.step='home';
+  if(m==='driver'&&(D.step==='request'||(!D.cloud&&['toPickup','trip'].includes(D.step))))D.step='online';
   render();
 }
 document.getElementById('tab-rider').onclick=()=>setMode('rider');
 document.getElementById('tab-driver').onclick=()=>setMode('driver');
-render();
+render();cloudStat();cloudInit();
 </script>
 
 </body>
