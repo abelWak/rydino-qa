@@ -804,6 +804,12 @@ p{margin:0}
 .field input{width:100%;border:0;outline:0;background:transparent;color:var(--ink);font:500 15px var(--body);padding:2px 0}
 .field:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 20%,transparent)}
 .clr{border:0;background:transparent;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px}
+.tips{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+.tip{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:8px 14px;font:600 14px var(--body);cursor:pointer}
+.tip.on{background:var(--brand);border-color:var(--brand);color:#fff}
+textarea.cmt{width:100%;min-height:64px;resize:vertical;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:transparent;color:var(--ink);font:400 14px var(--body)}
+.tipin{width:100%;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:transparent;color:var(--ink);font:500 15px var(--body);text-align:center}
+.note{background:color-mix(in srgb,var(--brand) 8%,var(--surface));border-radius:12px;padding:10px 12px;font-size:13.5px}
 .hist.take{border-top:2px solid var(--ink);font-size:16px;padding:10px 0}
 .hist b{font-variant-numeric:tabular-nums}
 .demo{font-size:12px;color:var(--muted);text-align:center}
@@ -867,8 +873,9 @@ function breakdown(mi,mult,air){
   return {trip,airport,total:trip+airport};
 }
 const SETASIDE=0.20, CARD={rate:0.029,fixed:0.30};
+function takeOf(t){return t.pay+(t.tip||0);}
 function monthKey(ts){const d=new Date(ts);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
-function balFor(key){const ts=D.trips.filter(t=>monthKey(t.ts)===key);return ts.reduce((a,t)=>a+t.pay,0)+SETASIDE*ts.length;}
+function balFor(key){const ts=D.trips.filter(t=>monthKey(t.ts)===key);return ts.reduce((a,t)=>a+takeOf(t),0)+SETASIDE*ts.length;}
 function curBal(){return balFor(monthKey(Date.now()));}
 function driverReceipt(customer){
   const booking=PRICING.bookingFee, insurance=customer*PRICING.insuranceRate, card=customer*CARD.rate+CARD.fixed;
@@ -1023,7 +1030,7 @@ if(USE_OSM){const d=Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML
   Object.defineProperty(phone,'innerHTML',{configurable:true,get(){return d.get.call(this);},
     set(v){d.set.call(this,v);if(PENDING){const o=PENDING;PENDING=null;const el=phone.querySelector('.osm');if(el)osmInit(el,o);}}});}
 let mode='rider';
-const R={pay:'visa',promo:0,promoCode:'',promoMsg:'',back:'options',step:'home',dest:null,ride:'eco',rating:0,timer:null,driver:DRIVERS[0],eta:0};
+const R={tip:0,tipOther:false,comment:'',pay:'visa',promo:0,promoCode:'',promoMsg:'',back:'options',step:'home',dest:null,ride:'eco',rating:0,timer:null,driver:DRIVERS[0],eta:0};
 const D={step:'offline',trips:[{when:'Today 8:10 AM',pay:14.20},{when:'Today 9:05 AM',pay:22.75}],req:null,timer:null};
 
 const LOGO='data:image/png;base64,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';
@@ -1113,7 +1120,7 @@ function saveStore(){try{localStorage.setItem(LS_KEY,JSON.stringify({acct:ACCT,h
 })();
 function addRiderTrip(d,r,bk,disc,pm){
   const e={id:R.cloud||'t'+Date.now(),ts:Date.now(),dest:Object.assign({},d),ride:r.id,rideName:r.name,trip:bk.trip,airport:bk.airport,
-    promoCode:disc?R.promoCode:'',disc,total:bk.total-disc,pm:pm.kind==='cash'?'Cash':pm.label,status:'completed',rating:0,driver:R.driver.name};
+    promoCode:disc?R.promoCode:'',disc,total:bk.total-disc,pm:pm.kind==='cash'?'Cash':pm.label,status:'completed',rating:0,driver:R.driver.name,tip:0,comment:''};
   HIST.unshift(e);saveStore();return e.id;
 }
 function addCancelled(){
@@ -1175,10 +1182,11 @@ async function pullHistory(){
     if(r.rider_id===CLOUD.uid&&(r.status==='completed'||(r.status==='cancelled'&&r.driver_name))&&!HIST.some(x=>x.id===r.id)){
       const ride=RIDES.find(x=>x.name===r.ride_type)||RIDES[0];
       HIST.push({id:r.id,ts:Date.parse(r.created_at),dest:destFromRow(r),ride:ride.id,rideName:r.ride_type,trip:+r.trip_fare,airport:+r.airport_fee,
-        promoCode:r.promo_code||'',disc:+r.discount,total:r.status==='cancelled'?0:+r.total,pm:r.payment,status:r.status,rating:r.rating||0,driver:r.driver_name||''});n++;}
+        promoCode:r.promo_code||'',disc:+r.discount,total:r.status==='cancelled'?0:+r.total,pm:r.payment,status:r.status,rating:r.rating||0,driver:r.driver_name||'',tip:+r.tip||0,comment:r.rider_comment||''});n++;}
     if(r.driver_id===CLOUD.uid&&r.status==='completed'&&!D.trips.some(x=>x.id===r.id)){
       const rc=driverReceipt(+r.trip_fare+ +r.airport_fee);
-      D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:r.driver_take!=null?+r.driver_take:Math.round(rc.take*100)/100});n++;}
+      D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:r.driver_take!=null?+r.driver_take:Math.round(rc.take*100)/100,tip:+r.tip||0,comment:r.rider_comment||'',rider:r.rider_name||''});n++;}
+    else if(r.driver_id===CLOUD.uid&&r.status==='completed'){const t=D.trips.find(x=>x.id===r.id);if(t&&((t.tip||0)!==(+r.tip||0)||(t.comment||'')!==(r.rider_comment||''))){t.tip=+r.tip||0;t.comment=r.rider_comment||'';t.rider=r.rider_name||'';n++;}}
   });
   HIST.sort((a,b)=>b.ts-a.ts);
   if(n){saveStore();if(['history','daccount','dhistory','account'].includes(mode==='rider'?R.step:D.step))render();}
@@ -1213,6 +1221,7 @@ function bindNav(){
     if(mode==='rider'){R.step=id==='home'?'home':id;R.back='account';}
     else{D.step=id==='home'?(D.on?'online':'offline'):'d'+id;}
     render();
+    if(mode==='driver'&&id==='history'&&CLOUD.on)pullHistory().catch(()=>{});
   });
 }
 
@@ -1296,8 +1305,10 @@ function renderRiderTabs(){
         <div class="hist"><span>Trip fare</span><span>${money(t.trip)}</span></div>
         ${t.airport?`<div class="hist"><span>Airport fee</span><span>${money(t.airport)}</span></div>`:''}
         ${t.disc?`<div class="hist"><span>Promo ${esc(t.promoCode)}</span><span>−${money(t.disc)}</span></div>`:''}
-        <div class="hist"><span>${t.pm==='Cash'?'Paid in cash':'Charged to '+esc(t.pm)}</span><b>${money(t.total)}</b></div>
+        ${t.tip?`<div class="hist"><span>Tip for ${esc(t.driver)}</span><span>${money(t.tip)}</span></div>`:''}
+        <div class="hist"><span>${t.pm==='Cash'?'Paid in cash':'Charged to '+esc(t.pm)}</span><b>${money(t.total+(t.tip||0))}</b></div>
       </div>
+      ${t.comment?`<p class="note"><b>Your comment</b><br>${esc(t.comment)}</p>`:''}
       <div class="row"><div class="avatar">${initials(t.driver)}</div><div class="grow"><b>${esc(t.driver)}</b><p class="muted">Your driver</p></div>${t.rating?stars(t.rating):'<span class="muted">Not rated</span>'}</div>`}
       <button class="btn main" id="rebook">Book this trip again</button>
     </div></div>`+navBar('rider','history');
@@ -1338,10 +1349,10 @@ function renderDriverTabs(){
   const bal=curBal();
   if(s==='dhistory'){
     const rows=list.map(t=>`<button class="trip" data-id="${t.id}"><span class="tico">${CARICON.replace('class="cardot"','')}</span>
-      <span class="grow"><b>${esc(t.dest.name)}</b><br><span class="muted">${fmtWhen(t.ts)} · ${t.mi} mi</span></span><span class="tamt">${money(t.pay)}</span></button>`).join('');
+      <span class="grow"><b>${esc(t.dest.name)}</b><br><span class="muted">${fmtWhen(t.ts)} · ${t.mi} mi</span></span><span class="tamt">${money(takeOf(t))}</span></button>`).join('');
     phone.innerHTML=header('Trips')+`<div class="screen"><div class="sheet" style="${full}">
       <h2>Your trips</h2>
-      <div class="stats"><div class="stat"><b>${list.length}</b><span>trips</span></div><div class="stat"><b>${money(list.reduce((a,t)=>a+t.pay,0))}</b><span>take home</span></div><div class="stat"><b>${money(bal)}</b><span>this month</span></div></div>
+      <div class="stats"><div class="stat"><b>${list.length}</b><span>trips</span></div><div class="stat"><b>${money(list.reduce((a,t)=>a+takeOf(t),0))}</b><span>take home</span></div><div class="stat"><b>${money(bal)}</b><span>this month</span></div></div>
       ${list.length?`<div>${rows}</div>`:'<p class="muted">No trips yet. Go online to get your first request.</p>'}</div></div>`+navBar('driver','history');
     phone.querySelectorAll('.trip').forEach(b=>b.onclick=()=>{D.sel=b.dataset.id;D.step='ddetail';render();});
   }
@@ -1351,6 +1362,8 @@ function renderDriverTabs(){
       <div class="row"><button class="btn ghost" id="back" style="width:auto;padding:8px 14px">‹ Back</button><h2 class="grow">Driver receipt</h2></div>
       <p class="muted">${esc(t.dest.name)} · ${t.mi} mi · ${fmtWhen(t.ts)}</p>
       <div>${drvLines(t.rc)}</div>
+      ${t.tip?`<div class="hist take"><span>Tip from rider (100% yours)</span><b>+${money(t.tip)}</b></div>`:''}
+      ${t.comment?`<p class="note"><b>Rider comment</b><br>${esc(t.comment)}</p>`:''}
       <p class="muted">Your monthly balance is transferred at the end of the month.</p>
     </div></div>`+navBar('driver','history');
     document.getElementById('back').onclick=()=>{D.step='dhistory';render();};
@@ -1529,22 +1542,36 @@ function renderRider(){
   if(s==='done'){
     const d=R.dest,r=RIDES.find(x=>x.id===R.ride),bk=breakdown(d.mi,r.mult,d.airport),f0=bk.total,disc=Math.min(R.promo,f0-1),f=f0-disc,pm=payOf(R.pay);
     if(!R.saved){R.saved=true;R.lastId=addRiderTrip(d,r,bk,disc,pm);}
-    phone.innerHTML=header('Trip complete')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1;justify-content:center">
+    phone.innerHTML=header('Trip complete')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1;justify-content:flex-start;overflow-y:auto">
       <p class="muted center">Total for your ride to ${d.name}</p>
-      <div class="big center">${money(f)}</div>
+      <div class="big center" id="bigt">${money(f+R.tip)}</div>
       <div>
         <div class="hist"><span>Trip ${d.mi} mi · ${mins(d.mi)} min</span><span>${money(bk.trip)}</span></div>
         ${bk.airport?`<div class="hist"><span>Airport fee</span><span>${money(bk.airport)}</span></div>`:''}
 
         ${disc?`<div class="hist"><span>Promo ${R.promoCode}</span><span>−${money(disc)}</span></div>`:''}
-        <div class="hist"><span>${pm.kind==='cash'?'Pay driver in cash':'Charged to '+pm.label}</span><span>${money(f)}</span></div>
+        <div class="hist" id="tipline" style="${R.tip?'':'display:none'}"><span>Tip for ${R.driver.name}</span><span id="tipamt">${money(R.tip)}</span></div>
+        <div class="hist"><span>${pm.kind==='cash'?'Pay driver in cash':'Charged to '+pm.label}</span><span id="chg">${money(f+R.tip)}</span></div>
       </div>
       <h3 class="center">Rate ${R.driver.name}</h3>
       <div class="stars" role="group" aria-label="Rating">${[1,2,3,4,5].map(n=>`<button class="star ${R.rating>=n?'on':''}" data-n="${n}" aria-label="${n} star${n>1?'s':''}">★</button>`).join('')}</div>
-      <button class="btn main" id="fin">${R.rating?'Submit rating':'Done'}</button>
+      <h3 class="center">Add a tip</h3>
+      <div class="tips" role="group" aria-label="Tip amount">${[0,2,4,6].map(v=>`<button class="tip ${!R.tipOther&&R.tip===v?'on':''}" data-v="${v}">${v?'$'+v:'No tip'}</button>`).join('')}<button class="tip ${R.tipOther?'on':''}" data-v="o">Other</button></div>
+      ${R.tipOther?`<input class="tipin" id="tipo" inputmode="decimal" placeholder="Tip amount, e.g. 3.50" aria-label="Custom tip" value="${R.tip||''}">`:''}
+      <p class="muted center">100% of tips go to your driver.</p>
+      <textarea class="cmt" id="cmt" maxlength="280" placeholder="Comments about your trip (optional)" aria-label="Comments about your trip, optional">${esc(R.comment)}</textarea>
+      <button class="btn main" id="fin">${(R.rating||R.tip||R.comment)?'Submit':'Done'}</button>
     </div></div>`;
     phone.querySelectorAll('.star').forEach(b=>b.onclick=()=>{R.rating=+b.dataset.n;setRating(R.lastId,R.rating);renderRider();});
-    document.getElementById('fin').onclick=()=>{R.step='home';R.rating=0;R.dest=null;R.promo=0;R.promoCode='';R.promoMsg='';R.saved=false;R.lastId=null;R.cloud=null;render();};
+    const setTipUI=()=>{const m=(x,v)=>{const e=document.getElementById(x);if(e)e.textContent=money(v);};m('bigt',f+R.tip);m('chg',f+R.tip);m('tipamt',R.tip);document.getElementById('tipline').style.display=R.tip?'':'none';};
+    phone.querySelectorAll('.tip').forEach(b=>b.onclick=()=>{if(b.dataset.v==='o'){R.tipOther=true;R.tip=0;}else{R.tipOther=false;R.tip=+b.dataset.v;}renderRider();});
+    const to=document.getElementById('tipo');if(to){to.oninput=()=>{const v=parseFloat(to.value.replace(/[^0-9.]/g,''));R.tip=isFinite(v)?Math.min(100,Math.max(0,Math.round(v*100)/100)):0;setTipUI();};}
+    document.getElementById('cmt').oninput=e=>{R.comment=e.target.value;document.getElementById('fin').textContent=(R.rating||R.tip||R.comment)?'Submit':'Done';};
+    document.getElementById('fin').onclick=()=>{
+      const he=HIST.find(x=>x.id===R.lastId);const cm=R.comment.trim().slice(0,280);
+      if(he){he.tip=R.tip;he.comment=cm;saveStore();}
+      if(isUuid(R.lastId)&&(R.tip||cm))cloudPatch(R.lastId,{tip:R.tip,rider_comment:cm||null});
+      R.tip=0;R.tipOther=false;R.comment='';R.step='home';R.rating=0;R.dest=null;R.promo=0;R.promoCode='';R.promoMsg='';R.saved=false;R.lastId=null;R.cloud=null;render();};
   }
 }
 
@@ -1553,7 +1580,7 @@ function renderDriver(){
   const s=D.step;
   if(s==='online')D.on=true;if(s==='offline')D.on=false;
   if(['dhistory','ddetail','daccount'].includes(s)){renderDriverTabs();bindNav();return;}
-  const todays=D.trips.filter(t=>isToday(t.ts)),total=todays.reduce((a,t)=>a+t.pay,0);
+  const todays=D.trips.filter(t=>isToday(t.ts)),total=todays.reduce((a,t)=>a+takeOf(t),0);
   const earn=`<div class="stats"><div class="stat"><b>${money(total)}</b><span>today</span></div><div class="stat"><b>${todays.length}</b><span>trips</span></div><div class="stat"><b>4.9</b><span>rating</span></div></div>`;
   if(s==='offline'||s==='online'){
     const on=s==='online';
@@ -1565,7 +1592,7 @@ function renderDriver(){
         ${on&&CLOUD.on?'<button class="btn ghost" id="demoreq">Send me a demo request</button>':''}
         ${earn}
         <h3>Today's trips</h3>
-        <div>${todays.length?todays.map(t=>`<div class="hist"><span>${fmtWhen(t.ts)}</span><span>${money(t.pay)}</span></div>`).join(''):'<p class="muted">No trips yet today.</p>'}</div>
+        <div>${todays.length?todays.map(t=>`<div class="hist"><span>${fmtWhen(t.ts)}</span><span>${money(takeOf(t))}</span></div>`).join(''):'<p class="muted">No trips yet today.</p>'}</div>
       </div></div>${navBar('driver','home')}`;
     document.getElementById('sw').onclick=()=>{clearTimer(D);D.step=on?'offline':'online';render();};
     const demoReq=()=>{const p=PLACES[Math.floor(Math.random()*PLACES.length)];D.req={dest:p,pickup:'Montrose, Houston',toPickup:1.4+Math.round(Math.random()*20)/10,rc:driverReceipt(breakdown(p.mi,1,p.airport).total),pay:0,riderName:'Amira K.'};D.req.pay=Math.round(D.req.rc.take*100)/100;D.step='request';render();};
@@ -1633,7 +1660,7 @@ function renderDriver(){
   }
   if(s==='done'){
     const rc=D.req.rc, bal=curBal();
-    phone.innerHTML=header('Driver receipt')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1;justify-content:center">
+    phone.innerHTML=header('Driver receipt')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1;justify-content:flex-start;overflow-y:auto">
       <h2 class="center">Driver receipt</h2>
       <p class="muted center">${D.req.dest.name} · ${D.req.dest.mi} mi</p>
       <div>
