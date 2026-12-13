@@ -867,6 +867,9 @@ function breakdown(mi,mult,air){
   return {trip,airport,total:trip+airport};
 }
 const SETASIDE=0.20, CARD={rate:0.029,fixed:0.30};
+function monthKey(ts){const d=new Date(ts);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
+function balFor(key){const ts=D.trips.filter(t=>monthKey(t.ts)===key);return ts.reduce((a,t)=>a+t.pay,0)+SETASIDE*ts.length;}
+function curBal(){return balFor(monthKey(Date.now()));}
 function driverReceipt(customer){
   const booking=PRICING.bookingFee, insurance=customer*PRICING.insuranceRate, card=customer*CARD.rate+CARD.fixed;
   const take=customer-booking-insurance-card;
@@ -1165,7 +1168,9 @@ async function cloudRequestRide(){
 }
 async function pullHistory(){
   const rows=await api('GET',`rides?or=(rider_id.eq.${CLOUD.uid},driver_id.eq.${CLOUD.uid})&select=*&order=created_at.desc&limit=100`);
-  let n=0;
+  HIST.splice(0,HIST.length,...HIST.filter(x=>isUuid(x.id)));D.trips=D.trips.filter(x=>isUuid(x.id));   // real data replaces the example trips
+  try{D.payouts=await api('GET','payouts?select=*&order=month.desc');}catch(e){D.payouts=[];}
+  let n=1;
   rows.forEach(r=>{
     if(r.rider_id===CLOUD.uid&&(r.status==='completed'||(r.status==='cancelled'&&r.driver_name))&&!HIST.some(x=>x.id===r.id)){
       const ride=RIDES.find(x=>x.name===r.ride_type)||RIDES[0];
@@ -1173,7 +1178,7 @@ async function pullHistory(){
         promoCode:r.promo_code||'',disc:+r.discount,total:r.status==='cancelled'?0:+r.total,pm:r.payment,status:r.status,rating:r.rating||0,driver:r.driver_name||''});n++;}
     if(r.driver_id===CLOUD.uid&&r.status==='completed'&&!D.trips.some(x=>x.id===r.id)){
       const rc=driverReceipt(+r.trip_fare+ +r.airport_fee);
-      D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:Math.round(rc.take*100)/100});n++;}
+      D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:r.driver_take!=null?+r.driver_take:Math.round(rc.take*100)/100});n++;}
   });
   HIST.sort((a,b)=>b.ts-a.ts);
   if(n){saveStore();if(['history','daccount','dhistory','account'].includes(mode==='rider'?R.step:D.step))render();}
@@ -1330,13 +1335,13 @@ function drvLines(rc){return `
   <div class="hist"><span>Rydino set aside for you on this trip</span><b>${money(SETASIDE)}</b></div>`;}
 function renderDriverTabs(){
   const s=D.step,ac=ACCT.driver,list=D.trips.slice().sort((a,b)=>b.ts-a.ts),full='max-height:none;flex:1;border-top:0';
-  const bal=D.trips.reduce((a,t)=>a+t.pay,0)+SETASIDE*D.trips.length;
+  const bal=curBal();
   if(s==='dhistory'){
     const rows=list.map(t=>`<button class="trip" data-id="${t.id}"><span class="tico">${CARICON.replace('class="cardot"','')}</span>
       <span class="grow"><b>${esc(t.dest.name)}</b><br><span class="muted">${fmtWhen(t.ts)} · ${t.mi} mi</span></span><span class="tamt">${money(t.pay)}</span></button>`).join('');
     phone.innerHTML=header('Trips')+`<div class="screen"><div class="sheet" style="${full}">
       <h2>Your trips</h2>
-      <div class="stats"><div class="stat"><b>${list.length}</b><span>trips</span></div><div class="stat"><b>${money(list.reduce((a,t)=>a+t.pay,0))}</b><span>take home</span></div><div class="stat"><b>${money(bal)}</b><span>balance</span></div></div>
+      <div class="stats"><div class="stat"><b>${list.length}</b><span>trips</span></div><div class="stat"><b>${money(list.reduce((a,t)=>a+t.pay,0))}</b><span>take home</span></div><div class="stat"><b>${money(bal)}</b><span>this month</span></div></div>
       ${list.length?`<div>${rows}</div>`:'<p class="muted">No trips yet. Go online to get your first request.</p>'}</div></div>`+navBar('driver','history');
     phone.querySelectorAll('.trip').forEach(b=>b.onclick=()=>{D.sel=b.dataset.id;D.step='ddetail';render();});
   }
@@ -1356,6 +1361,11 @@ function renderDriverTabs(){
         <div class="grow"><label class="muted" for="acn">Name</label><br><input id="acn" type="text" value="${esc(ac.name)}" maxlength="24" style="width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:600 18px var(--display);padding:2px 0">
         <p class="muted">${esc(ac.phone||'No phone saved')}</p></div></div>
       <div class="stats"><div class="stat"><b>${money(bal)}</b><span>monthly balance</span></div><div class="stat"><b>4.9</b><span>rating</span></div><div class="stat"><b>${list.length}</b><span>trips</span></div></div>
+      ${(()=>{const cur=monthKey(Date.now()),ms=[...new Set(D.trips.map(t=>monthKey(t.ts)).concat([cur]))].sort().reverse();
+        return '<h3>Monthly balance</h3><div>'+ms.map(k=>{const p=(D.payouts||[]).find(x=>String(x.month).slice(0,7)===k&&x.status==='paid');
+          const nm=new Date(k+'-15T12:00:00').toLocaleDateString([],{month:'long',year:'numeric'});
+          const sub=k===cur?'Builds up all month, sent at month end':p?'Paid '+new Date(p.paid_at||p.created_at).toLocaleDateString([],{month:'short',day:'numeric'}):'Waiting to be sent';
+          return `<div class="arow" style="cursor:default"><span>${nm}<br><span class="muted">${sub}</span></span><b>${money(balFor(k))}</b></div>`;}).join('')+'</div>';})()}
       <div>
         <div class="arow" style="cursor:default"><span>Vehicle<br><span class="muted">Toyota Camry, silver · RDY 4821</span></span><span class="pill">Approved</span></div>
         <div class="arow" style="cursor:default"><span>Driver license</span><span class="pill">Verified</span></div>
@@ -1618,10 +1628,11 @@ function renderDriver(){
     const mv=carMover('route');let t=0;
     clearTimer(D);D.timer=setInterval(()=>{t++;const k=Math.min(1,t/80);mv(k);document.getElementById('dbar').style.width=(k*100)+'%';
       if(k>=1)clearTimer(D);},120);
-    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});if(D.cloud){cloudPatch(D.cloud,{status:'completed',completed_at:new Date().toISOString()});D.cloud=null;}saveStore();D.step='done';render();};
+    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});if(D.cloud){const cid=D.cloud,ts=new Date().toISOString();D.cloud=null;
+      api('PATCH','rides?id=eq.'+cid,{status:'completed',completed_at:ts,driver_take:q.pay,kickback:SETASIDE},'return=minimal').catch(()=>cloudPatch(cid,{status:'completed',completed_at:ts}));}saveStore();D.step='done';render();};
   }
   if(s==='done'){
-    const rc=D.req.rc, bal=D.trips.reduce((a,t)=>a+t.pay,0)+SETASIDE*D.trips.length;
+    const rc=D.req.rc, bal=curBal();
     phone.innerHTML=header('Driver receipt')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1;justify-content:center">
       <h2 class="center">Driver receipt</h2>
       <p class="muted center">${D.req.dest.name} · ${D.req.dest.mi} mi</p>
