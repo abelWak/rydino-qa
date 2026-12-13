@@ -714,6 +714,30 @@ body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15p
 .leaflet-control-attribution{font-size:10px}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9) saturate(.8)}}
 :root[data-theme="dark"] .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9) saturate(.8)}
+.nav{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);background:var(--surface);flex:none}
+.navb{background:none;border:0;padding:9px 4px 11px;display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--muted);font:600 11.5px var(--body);cursor:pointer}
+.navb svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.navb svg.fillcar{fill:currentColor;stroke:none;height:17px;margin:3px 0}
+.navb[aria-current="page"]{color:var(--icon)}
+.navb:focus-visible,.trip:focus-visible,.arow:focus-visible{outline:3px solid var(--route);outline-offset:-3px}
+.trip{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:transparent;border:0;border-top:1px solid var(--line);padding:13px 2px;color:var(--ink);font:inherit;cursor:pointer}
+.trip .tamt{font:700 15px var(--display);font-variant-numeric:tabular-nums;text-align:right}
+.tico{width:40px;height:40px;border-radius:50%;background:color-mix(in srgb,var(--brand) 10%,transparent);color:var(--icon);display:grid;place-items:center;flex:none}
+.tico svg{width:22px;height:15px}
+.arow{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;background:transparent;border:0;border-top:1px solid var(--line);padding:14px 2px;color:var(--ink);font:500 15px var(--body);text-align:left;cursor:pointer}
+.field.plain input{width:100%}
+.codein{width:100%;text-align:center;font:700 28px var(--display);letter-spacing:.5em;border:1px solid var(--line);border-radius:12px;padding:12px;background:transparent;color:var(--ink)}
+.codein:focus,.field input:focus{outline:none}
+.err{color:#c0392b;font-size:13px;min-height:18px}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .err{color:#ff8a7a}}
+:root[data-theme="dark"] .err{color:#ff8a7a}
+.or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12.5px}
+.or::before,.or::after{content:"";height:1px;background:var(--line);flex:1}
+.btn.apple{background:#111;color:#fff;border:0}
+.btn.ghost.danger{color:#c0392b;border-color:color-mix(in srgb,#c0392b 40%,var(--line))}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn.ghost.danger{color:#ff8a7a}}
+:root[data-theme="dark"] .btn.ghost.danger{color:#ff8a7a}
+.stars-ro{color:var(--action);letter-spacing:2px}
 .cardot{width:22px;height:15px;flex:none;color:var(--route)}
 .tag{font-size:12px;font-weight:500}
 .screen{flex:1;display:flex;flex-direction:column;min-height:0}
@@ -1005,7 +1029,7 @@ const CARICON=`<svg class="cardot" viewBox="0 0 44 30" aria-hidden="true"><path 
 function header(sub){return `<div class="bar"><span class="logo"><img class="lg-l" src="${LOGO}" alt="Rydino" width="107" height="20"><img class="lg-d" src="${LOGO_D}" alt="" width="107" height="20" aria-hidden="true"></span><span class="tag">${sub}</span></div>`;}
 function clearTimer(o){if(o.timer){clearInterval(o.timer);clearTimeout(o.timer);o.timer=null;}}
 
-function render(){ mode==='rider'?renderRider():renderDriver(); }
+function render(){ if(!ACCT[mode].in){renderAuth();return;} mode==='rider'?renderRider():renderDriver(); bindNav(); }
 
 const ADDRESS_BOOK=[
   {name:'1200 McKinney St',sub:'Downtown Houston, TX',x:244.5,y:69.5,mi:3.1},
@@ -1035,9 +1059,245 @@ function suggest(q){
 function pmIcon(p){return `<span class="pmi ${p.kind}">${p.kind==='apple'?'Pay':p.kind==='cash'?'$':p.id==='visa'?'VISA':'MC'}</span>`;}
 function payOf(id){return PAYMENTS.find(p=>p.id===id)||PAYMENTS[1];}
 
+/* ---------- accounts, history and storage ---------- */
+const LS_KEY='rydino_proto_v2';
+const ACCT={rider:{in:false,name:'',phone:'',since:Date.now()},driver:{in:false,name:'',phone:'',since:Date.now()}};
+const HIST=[];
+function fmtWhen(ts){
+  const d=new Date(ts),n=new Date(),y=new Date(n);y.setDate(n.getDate()-1);
+  const time=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+  if(d.toDateString()===n.toDateString())return 'Today, '+time;
+  if(d.toDateString()===y.toDateString())return 'Yesterday, '+time;
+  return d.toLocaleDateString([],{month:'short',day:'numeric'})+', '+time;
+}
+function isToday(ts){return new Date(ts).toDateString()===new Date().toDateString();}
+function initials(n){return (n||'R').trim().split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase();}
+function placeByName(n){return PLACES.find(p=>p.name===n)||PLACES[0];}
+function mkRiderTrip(place,rideId,daysAgo,hour,min,status,rating,pm,driver){
+  const r=RIDES.find(x=>x.id===rideId),d=new Date();d.setDate(d.getDate()-daysAgo);d.setHours(hour,min,0,0);
+  const bk=breakdown(place.mi,r.mult,place.airport);
+  return {id:'t'+d.getTime(),ts:d.getTime(),dest:Object.assign({},place),ride:rideId,rideName:r.name,trip:bk.trip,airport:bk.airport,
+    promoCode:'',disc:0,total:status==='cancelled'?0:bk.total,pm,status,rating,driver};
+}
+function mkDriverTrip(place,daysAgo,hour,min){
+  const d=new Date();d.setDate(d.getDate()-daysAgo);d.setHours(hour,min,0,0);
+  const rc=driverReceipt(breakdown(place.mi,1,place.airport).total);
+  return {id:'d'+d.getTime(),ts:d.getTime(),dest:Object.assign({},place),mi:place.mi,rc,pay:Math.round(rc.take*100)/100};
+}
+function seedAll(){
+  HIST.length=0;
+  HIST.push(
+    mkRiderTrip(placeByName('Rice Village'),'eco',1,18,42,'completed',5,'Visa •••• 4242','Marcus T.'),
+    mkRiderTrip(placeByName('Downtown Houston'),'cmf',4,9,15,'completed',5,'Apple Pay','Tanya R.'),
+    mkRiderTrip(placeByName('Hobby Airport'),'xl',9,5,30,'completed',4,'Mastercard •••• 8817','Luis P.'),
+    mkRiderTrip(placeByName('The Galleria'),'eco',12,20,5,'cancelled',0,'Visa •••• 4242','')
+  );
+  D.trips=[mkDriverTrip(placeByName('The Galleria'),0,8,10),mkDriverTrip(placeByName('NRG Stadium'),0,9,5),
+    mkDriverTrip(placeByName('Downtown Houston'),1,17,20),mkDriverTrip(placeByName('Hobby Airport'),2,6,45),mkDriverTrip(placeByName('Texas Medical Center'),3,19,30)];
+  // keep the first two example trips today so "Today's trips" is filled
+  const t=new Date();D.trips[0].ts=new Date(t.getFullYear(),t.getMonth(),t.getDate(),Math.min(8,t.getHours()),10).getTime();
+  D.trips[1].ts=new Date(t.getFullYear(),t.getMonth(),t.getDate(),Math.min(9,t.getHours()),5).getTime();
+}
+function saveStore(){try{localStorage.setItem(LS_KEY,JSON.stringify({acct:ACCT,hist:HIST,dtrips:D.trips}));}catch(e){}}
+(function loadStore(){
+  let s=null;try{s=JSON.parse(localStorage.getItem(LS_KEY)||'null');}catch(e){}
+  if(s&&s.hist&&s.dtrips){Object.assign(ACCT.rider,s.acct.rider);Object.assign(ACCT.driver,s.acct.driver);HIST.push(...s.hist);D.trips=s.dtrips;}
+  else{seedAll();saveStore();}
+})();
+function addRiderTrip(d,r,bk,disc,pm){
+  const e={id:'t'+Date.now(),ts:Date.now(),dest:Object.assign({},d),ride:r.id,rideName:r.name,trip:bk.trip,airport:bk.airport,
+    promoCode:disc?R.promoCode:'',disc,total:bk.total-disc,pm:pm.kind==='cash'?'Cash':pm.label,status:'completed',rating:0,driver:R.driver.name};
+  HIST.unshift(e);saveStore();return e.id;
+}
+function addCancelled(){
+  if(!R.dest)return;const r=RIDES.find(x=>x.id===R.ride);const bk=breakdown(R.dest.mi,r.mult,R.dest.airport);
+  HIST.unshift({id:'t'+Date.now(),ts:Date.now(),dest:Object.assign({},R.dest),ride:r.id,rideName:r.name,trip:bk.trip,airport:bk.airport,promoCode:'',disc:0,total:0,pm:payOf(R.pay).label,status:'cancelled',rating:0,driver:''});
+  saveStore();
+}
+function setRating(id,n){const e=HIST.find(x=>x.id===id);if(e){e.rating=n;saveStore();}}
+
+/* ---------- bottom tabs ---------- */
+const ICON={
+  car:'<svg class="fillcar" viewBox="0 0 44 30" aria-hidden="true"><path d="M5 18l4-9a3 3 0 0 1 3-2h20a3 3 0 0 1 3 2l4 9v7h-5v-3H10v3H5zM12 10l-2.5 6h25L33 10z"/></svg>',
+  clock:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  user:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-5.5 8-5.5s6.5 1.5 8 5.5"/></svg>'
+};
+function navBar(role,active){
+  const items=role==='rider'?[['home','Ride',ICON.car],['history','Activity',ICON.clock],['account','Account',ICON.user]]
+                           :[['home','Drive',ICON.car],['history','Trips',ICON.clock],['account','Account',ICON.user]];
+  return `<nav class="nav" aria-label="Main">${items.map(([id,l,ic])=>`<button class="navb" data-nav="${id}" aria-current="${id===active?'page':'false'}">${ic}<span>${l}</span></button>`).join('')}</nav>`;
+}
+function bindNav(){
+  phone.querySelectorAll('.navb').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.nav;
+    if(mode==='rider'){R.step=id==='home'?'home':id;R.back='account';}
+    else{D.step=id==='home'?(D.on?'online':'offline'):'d'+id;}
+    render();
+  });
+}
+
+/* ---------- sign in ---------- */
+const A={rider:{step:'phone',phone:'',err:''},driver:{step:'phone',phone:'',err:''}};
+function fmtPhone(v){const d=v.replace(/\D/g,'').slice(0,10);
+  if(d.length>6)return `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}`;if(d.length>3)return `(${d.slice(0,3)}) ${d.slice(3)}`;return d;}
+function finishSignIn(role,phoneTxt){
+  const ac=ACCT[role];if(phoneTxt)ac.phone=phoneTxt;
+  if(!ac.name){A[role].step='name';A[role].err='';render();return;}
+  ac.in=true;A[role]={step:'phone',phone:'',err:''};saveStore();render();
+}
+function renderAuth(){
+  const role=mode,a=A[role],rider=role==='rider',ac=ACCT[role];
+  let inner='';
+  if(a.step==='phone'){
+    inner=`<div><h2 style="font-size:24px">${rider?'Get a ride in minutes':'Drive when you want'}</h2>
+      <p class="muted" style="margin-top:6px">${rider?'Sign in to request rides, track your trip and see your ride history.':'Sign in to go online, accept trips and see your earnings. No commission.'}</p></div>
+      <label class="field" for="ph"><span class="muted">+1</span><input id="ph" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(713) 555-0142" value="${esc(a.phone)}" style="border:0;background:transparent;color:var(--ink);font:500 16px var(--body);min-width:0;flex:1"></label>
+      <p class="err" id="err" role="alert">${esc(a.err)}</p>
+      <button class="btn main" id="go">Continue</button>
+      <div class="or"><span>or</span></div>
+      <button class="btn apple" id="apple">Continue with Apple</button>
+      <button class="btn ghost" id="google">Continue with Google</button>
+      <p class="demo">Demo sign-in. No text message is sent, and nothing leaves your phone.</p>`;
+  }else if(a.step==='code'){
+    inner=`<div><h2 style="font-size:22px">Enter your code</h2>
+      <p class="muted" style="margin-top:6px">We sent a 4-digit code to ${esc(a.phone)}. In this demo any 4 digits work, for example 1234.</p></div>
+      <input id="code" class="codein" inputmode="numeric" maxlength="4" autocomplete="one-time-code" aria-label="4-digit code" placeholder="····">
+      <p class="err" id="err" role="alert">${esc(a.err)}</p>
+      <button class="btn main" id="verify">Verify</button>
+      <button class="btn ghost" id="resend">Send a new code</button>
+      <button class="btn ghost" id="back">Change number</button>`;
+  }else{
+    inner=`<div><h2 style="font-size:22px">What should we call you?</h2>
+      <p class="muted" style="margin-top:6px">${rider?'Your driver will see your first name.':'Riders will see your first name.'}</p></div>
+      <label class="field" for="nm"><input id="nm" type="text" autocomplete="given-name" placeholder="First name" maxlength="24" style="border:0;background:transparent;color:var(--ink);font:500 16px var(--body);min-width:0;flex:1"></label>
+      <p class="err" id="err" role="alert">${esc(a.err)}</p>
+      <button class="btn main" id="done">Finish</button>`;
+  }
+  phone.innerHTML=header(rider?'Rider sign in':'Driver sign in')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1;justify-content:center;gap:14px;border-top:0">${inner}</div></div>`;
+  const $=id=>document.getElementById(id),setErr=t=>{a.err=t;const e=$('err');if(e)e.textContent=t;};
+  if(a.step==='phone'){
+    const ph=$('ph');ph.oninput=()=>{const p=fmtPhone(ph.value);ph.value=p;a.phone=p;};
+    const go=()=>{if(a.phone.replace(/\D/g,'').length<10){setErr('Enter your 10-digit mobile number.');return;}a.err='';a.step='code';render();};
+    $('go').onclick=go;ph.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go();}};
+    $('apple').onclick=$('google').onclick=()=>finishSignIn(role,ac.phone||'');
+  }else if(a.step==='code'){
+    const c=$('code'),ver=()=>{if(c.value.replace(/\D/g,'').length<4){setErr('Enter all 4 digits.');return;}finishSignIn(role,a.phone);};
+    c.oninput=()=>{c.value=c.value.replace(/\D/g,'').slice(0,4);if(c.value.length===4)ver();};
+    $('verify').onclick=ver;$('resend').onclick=()=>setErr('A new code was sent. Demo: any 4 digits work.');
+    $('back').onclick=()=>{a.step='phone';a.err='';render();};
+  }else{
+    const nm=$('nm'),fin=()=>{const v=nm.value.trim();if(!v){setErr('Enter your first name.');return;}ac.name=v;ac.in=true;A[role]={step:'phone',phone:'',err:''};saveStore();render();};
+    $('done').onclick=fin;nm.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();fin();}};nm.focus();
+  }
+}
+
+/* ---------- rider: activity, trip detail, account ---------- */
+function stars(n){return `<span class="stars-ro" aria-label="${n} of 5 stars">${'★'.repeat(n)}${'☆'.repeat(5-n)}</span>`;}
+function renderRiderTabs(){
+  const s=R.step,ac=ACCT.rider,list=HIST.slice().sort((a,b)=>b.ts-a.ts);
+  const full='max-height:none;flex:1;border-top:0';
+  if(s==='history'){
+    const rows=list.map(t=>`<button class="trip" data-id="${t.id}"><span class="tico">${CARICON.replace('class="cardot"','')}</span>
+      <span class="grow"><b>${esc(t.dest.name)}</b><br><span class="muted">${fmtWhen(t.ts)} · ${esc(t.rideName)}</span></span>
+      <span class="tamt">${t.status==='cancelled'?'<span class="pill warn">Cancelled</span>':money(t.total)}</span></button>`).join('');
+    phone.innerHTML=header('Activity')+`<div class="screen"><div class="sheet" style="${full}">
+      <h2>Your rides</h2>${list.length?`<div>${rows}</div>`:'<p class="muted">No rides yet. Your trips and receipts will show up here.</p>'}</div></div>`+navBar('rider','history');
+    phone.querySelectorAll('.trip').forEach(b=>b.onclick=()=>{R.sel=b.dataset.id;R.step='detail';render();});
+  }
+  if(s==='detail'){
+    const t=HIST.find(x=>x.id===R.sel);if(!t){R.step='history';render();return;}
+    const canc=t.status==='cancelled';
+    phone.innerHTML=header('Receipt')+`<div class="screen"><div class="sheet" style="${full}">
+      <div class="row"><button class="btn ghost" id="back" style="width:auto;padding:8px 14px">‹ Back</button><h2 class="grow">${esc(t.dest.name)}</h2></div>
+      <p class="muted">${fmtWhen(t.ts)} · ${esc(t.rideName)}${canc?'':' · '+t.dest.mi+' mi'}</p>
+      ${canc?'<p><span class="pill warn">Cancelled</span></p><p class="muted">You were not charged for this ride.</p>':`
+      <div class="big">${money(t.total)}</div>
+      <div>
+        <div class="hist"><span>Trip fare</span><span>${money(t.trip)}</span></div>
+        ${t.airport?`<div class="hist"><span>Airport fee</span><span>${money(t.airport)}</span></div>`:''}
+        ${t.disc?`<div class="hist"><span>Promo ${esc(t.promoCode)}</span><span>−${money(t.disc)}</span></div>`:''}
+        <div class="hist"><span>${t.pm==='Cash'?'Paid in cash':'Charged to '+esc(t.pm)}</span><b>${money(t.total)}</b></div>
+      </div>
+      <div class="row"><div class="avatar">${initials(t.driver)}</div><div class="grow"><b>${esc(t.driver)}</b><p class="muted">Your driver</p></div>${t.rating?stars(t.rating):'<span class="muted">Not rated</span>'}</div>`}
+      <button class="btn main" id="rebook">Book this trip again</button>
+    </div></div>`+navBar('rider','history');
+    document.getElementById('back').onclick=()=>{R.step='history';render();};
+    document.getElementById('rebook').onclick=()=>{R.dest=Object.assign({},t.dest);R.step='options';render();};
+  }
+  if(s==='account'){
+    const done=HIST.filter(t=>t.status==='completed'),rated=done.filter(t=>t.rating);
+    const avg=rated.length?(rated.reduce((a,t)=>a+t.rating,0)/rated.length).toFixed(1):'–';
+    phone.innerHTML=header('Account')+`<div class="screen"><div class="sheet" style="${full}">
+      <div class="row"><div class="avatar" style="width:56px;height:56px;font-size:20px">${initials(ac.name)}</div>
+        <div class="grow"><label class="muted" for="acn">Name</label><br><input id="acn" type="text" value="${esc(ac.name)}" maxlength="24" style="width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:600 18px var(--display);padding:2px 0">
+        <p class="muted">${esc(ac.phone||'No phone saved')}</p></div></div>
+      <div class="stats"><div class="stat"><b>${done.length}</b><span>rides</span></div><div class="stat"><b>${avg}</b><span>your rating</span></div><div class="stat"><b>${new Date(ac.since).toLocaleDateString([],{month:'short',year:'2-digit'})}</b><span>joined</span></div></div>
+      <div>
+        <button class="arow" id="pay"><span>Payment methods and promo codes</span><span class="muted">›</span></button>
+        <button class="arow" id="hist"><span>Ride history</span><span class="muted">›</span></button>
+      </div>
+      <button class="btn ghost danger" id="out">Sign out</button>
+    </div></div>`+navBar('rider','account');
+    document.getElementById('acn').onchange=e=>{const v=e.target.value.trim();if(v){ac.name=v;saveStore();}renderRider();};
+    document.getElementById('pay').onclick=()=>{R.back='account';R.step='payment';render();};
+    document.getElementById('hist').onclick=()=>{R.step='history';render();};
+    document.getElementById('out').onclick=()=>{ac.in=false;R.step='home';saveStore();render();};
+  }
+}
+
+/* ---------- driver: trips, receipt, account ---------- */
+function drvLines(rc){return `
+  <div class="hist"><span>Customer pays</span><span>${money(rc.customer)}</span></div>
+  <div class="hist"><span>Rydino flat booking fee</span><span>−${money(rc.booking)}</span></div>
+  <div class="hist"><span>Estimated insurance (${Math.round(PRICING.insuranceRate*100)}%)</span><span>−${money(rc.insurance)}</span></div>
+  <div class="hist"><span>Card processing (2.9% + $0.30)</span><span>−${money(rc.card)}</span></div>
+  <div class="hist take"><span>You take home</span><b>${money(rc.take)}</b></div>
+  <div class="hist"><span>Rydino set aside for you on this trip</span><b>${money(SETASIDE)}</b></div>`;}
+function renderDriverTabs(){
+  const s=D.step,ac=ACCT.driver,list=D.trips.slice().sort((a,b)=>b.ts-a.ts),full='max-height:none;flex:1;border-top:0';
+  const bal=D.trips.reduce((a,t)=>a+t.pay,0)+SETASIDE*D.trips.length;
+  if(s==='dhistory'){
+    const rows=list.map(t=>`<button class="trip" data-id="${t.id}"><span class="tico">${CARICON.replace('class="cardot"','')}</span>
+      <span class="grow"><b>${esc(t.dest.name)}</b><br><span class="muted">${fmtWhen(t.ts)} · ${t.mi} mi</span></span><span class="tamt">${money(t.pay)}</span></button>`).join('');
+    phone.innerHTML=header('Trips')+`<div class="screen"><div class="sheet" style="${full}">
+      <h2>Your trips</h2>
+      <div class="stats"><div class="stat"><b>${list.length}</b><span>trips</span></div><div class="stat"><b>${money(list.reduce((a,t)=>a+t.pay,0))}</b><span>take home</span></div><div class="stat"><b>${money(bal)}</b><span>balance</span></div></div>
+      ${list.length?`<div>${rows}</div>`:'<p class="muted">No trips yet. Go online to get your first request.</p>'}</div></div>`+navBar('driver','history');
+    phone.querySelectorAll('.trip').forEach(b=>b.onclick=()=>{D.sel=b.dataset.id;D.step='ddetail';render();});
+  }
+  if(s==='ddetail'){
+    const t=D.trips.find(x=>x.id===D.sel);if(!t){D.step='dhistory';render();return;}
+    phone.innerHTML=header('Driver receipt')+`<div class="screen"><div class="sheet" style="${full}">
+      <div class="row"><button class="btn ghost" id="back" style="width:auto;padding:8px 14px">‹ Back</button><h2 class="grow">Driver receipt</h2></div>
+      <p class="muted">${esc(t.dest.name)} · ${t.mi} mi · ${fmtWhen(t.ts)}</p>
+      <div>${drvLines(t.rc)}</div>
+      <p class="muted">Your monthly balance is transferred at the end of the month.</p>
+    </div></div>`+navBar('driver','history');
+    document.getElementById('back').onclick=()=>{D.step='dhistory';render();};
+  }
+  if(s==='daccount'){
+    phone.innerHTML=header('Account')+`<div class="screen"><div class="sheet" style="${full}">
+      <div class="row"><div class="avatar" style="width:56px;height:56px;font-size:20px">${initials(ac.name)}</div>
+        <div class="grow"><label class="muted" for="acn">Name</label><br><input id="acn" type="text" value="${esc(ac.name)}" maxlength="24" style="width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:600 18px var(--display);padding:2px 0">
+        <p class="muted">${esc(ac.phone||'No phone saved')}</p></div></div>
+      <div class="stats"><div class="stat"><b>${money(bal)}</b><span>monthly balance</span></div><div class="stat"><b>4.9</b><span>rating</span></div><div class="stat"><b>${list.length}</b><span>trips</span></div></div>
+      <div>
+        <div class="arow" style="cursor:default"><span>Vehicle<br><span class="muted">Toyota Camry, silver · RDY 4821</span></span><span class="pill">Approved</span></div>
+        <div class="arow" style="cursor:default"><span>Driver license</span><span class="pill">Verified</span></div>
+        <div class="arow" style="cursor:default"><span>Insurance</span><span class="pill">Active</span></div>
+      </div>
+      <p class="demo">Example status only. Real document checks come later.</p>
+      <button class="btn ghost danger" id="out">Sign out</button>
+    </div></div>`+navBar('driver','account');
+    document.getElementById('acn').onchange=e=>{const v=e.target.value.trim();if(v){ac.name=v;saveStore();}renderDriver();};
+    document.getElementById('out').onclick=()=>{ac.in=false;D.step='offline';clearTimer(D);saveStore();render();};
+  }
+}
+
 /* ---------- RIDER ---------- */
 function renderRider(){
   const s=R.step;
+  if(['history','detail','account'].includes(s)){renderRiderTabs();bindNav();return;}
   if(s==='home'){
     phone.innerHTML=header('Rider')+`<div class="screen">
       <div class="map">${mapSVG({from:PICKUP})}</div>
@@ -1047,7 +1307,7 @@ function renderRider(){
         <label class="field" for="dest"><span class="sq"></span><span class="grow"><span class="muted" style="display:block">Destination</span><input id="dest" type="text" placeholder="Enter an address or place" autocomplete="off" enterkeyhint="go" aria-label="Destination address"></span><button type="button" id="clr" class="clr" aria-label="Clear" hidden>×</button></label>
         <h3 id="sugh">Popular destinations</h3>
         <div class="places" id="sug" role="listbox" aria-label="Suggested destinations"></div>
-      </div></div>`;
+      </div></div>${navBar('rider','home')}`;
     const inp=document.getElementById('dest'),sug=document.getElementById('sug'),sugh=document.getElementById('sugh'),clr=document.getElementById('clr');
     let cur=[];
     function showSug(){
@@ -1111,7 +1371,7 @@ function renderRider(){
         <div class="field"><span class="sq"></span><div class="grow"><div class="muted">Going to</div>${R.dest.name}</div></div>
         <div class="row"><button class="btn ghost" id="cancel">Cancel ride</button><button class="btn dark" id="start">Demo: driver arrived</button></div>
       </div></div>`;
-    document.getElementById('cancel').onclick=()=>{clearTimer(R);R.step='home';render();};
+    document.getElementById('cancel').onclick=()=>{clearTimer(R);addCancelled();R.step='home';render();};
     document.getElementById('start').onclick=()=>{R.step='trip';render();};
     clearTimer(R);
     const mv=carMover('approach');let t=0;
@@ -1163,6 +1423,7 @@ function renderRider(){
   }
   if(s==='done'){
     const d=R.dest,r=RIDES.find(x=>x.id===R.ride),bk=breakdown(d.mi,r.mult,d.airport),f0=bk.total,disc=Math.min(R.promo,f0-1),f=f0-disc,pm=payOf(R.pay);
+    if(!R.saved){R.saved=true;R.lastId=addRiderTrip(d,r,bk,disc,pm);}
     phone.innerHTML=header('Trip complete')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1;justify-content:center">
       <p class="muted center">Total for your ride to ${d.name}</p>
       <div class="big center">${money(f)}</div>
@@ -1177,15 +1438,18 @@ function renderRider(){
       <div class="stars" role="group" aria-label="Rating">${[1,2,3,4,5].map(n=>`<button class="star ${R.rating>=n?'on':''}" data-n="${n}" aria-label="${n} star${n>1?'s':''}">★</button>`).join('')}</div>
       <button class="btn main" id="fin">${R.rating?'Submit rating':'Done'}</button>
     </div></div>`;
-    phone.querySelectorAll('.star').forEach(b=>b.onclick=()=>{R.rating=+b.dataset.n;renderRider();});
-    document.getElementById('fin').onclick=()=>{R.step='home';R.rating=0;R.dest=null;R.promo=0;R.promoCode='';R.promoMsg='';render();};
+    phone.querySelectorAll('.star').forEach(b=>b.onclick=()=>{R.rating=+b.dataset.n;setRating(R.lastId,R.rating);renderRider();});
+    document.getElementById('fin').onclick=()=>{R.step='home';R.rating=0;R.dest=null;R.promo=0;R.promoCode='';R.promoMsg='';R.saved=false;R.lastId=null;render();};
   }
 }
 
 /* ---------- DRIVER ---------- */
 function renderDriver(){
-  const s=D.step, total=D.trips.reduce((a,t)=>a+t.pay,0);
-  const earn=`<div class="stats"><div class="stat"><b>${money(total)}</b><span>today</span></div><div class="stat"><b>${D.trips.length}</b><span>trips</span></div><div class="stat"><b>4.9</b><span>rating</span></div></div>`;
+  const s=D.step;
+  if(s==='online')D.on=true;if(s==='offline')D.on=false;
+  if(['dhistory','ddetail','daccount'].includes(s)){renderDriverTabs();bindNav();return;}
+  const todays=D.trips.filter(t=>isToday(t.ts)),total=todays.reduce((a,t)=>a+t.pay,0);
+  const earn=`<div class="stats"><div class="stat"><b>${money(total)}</b><span>today</span></div><div class="stat"><b>${todays.length}</b><span>trips</span></div><div class="stat"><b>4.9</b><span>rating</span></div></div>`;
   if(s==='offline'||s==='online'){
     const on=s==='online';
     phone.innerHTML=header('Driver')+`<div class="screen">
@@ -1195,8 +1459,8 @@ function renderDriver(){
           <button class="sw" id="sw" role="switch" aria-checked="${on}" aria-label="Go online"></button></div>
         ${earn}
         <h3>Today's trips</h3>
-        <div>${D.trips.map(t=>`<div class="hist"><span>${t.when}</span><span>${money(t.pay)}</span></div>`).join('')}</div>
-      </div></div>`;
+        <div>${todays.length?todays.map(t=>`<div class="hist"><span>${fmtWhen(t.ts)}</span><span>${money(t.pay)}</span></div>`).join(''):'<p class="muted">No trips yet today.</p>'}</div>
+      </div></div>${navBar('driver','home')}`;
     document.getElementById('sw').onclick=()=>{clearTimer(D);D.step=on?'offline':'online';render();};
     if(on){D.timer=setTimeout(()=>{const p=PLACES[Math.floor(Math.random()*PLACES.length)];D.req={dest:p,pickup:'Montrose, Houston',toPickup:1.4+Math.round(Math.random()*20)/10,rc:driverReceipt(breakdown(p.mi,1,p.airport).total),pay:0};D.req.pay=Math.round(D.req.rc.take*100)/100;D.step='request';render();},2500);}
   }
@@ -1241,7 +1505,7 @@ function renderDriver(){
     const mv=carMover('route');let t=0;
     clearTimer(D);D.timer=setInterval(()=>{t++;const k=Math.min(1,t/80);mv(k);document.getElementById('dbar').style.width=(k*100)+'%';
       if(k>=1)clearTimer(D);},120);
-    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({when:'Just now',pay:q.pay});D.step='done';render();};
+    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({id:'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});saveStore();D.step='done';render();};
   }
   if(s==='done'){
     const rc=D.req.rc, bal=D.trips.reduce((a,t)=>a+t.pay,0)+SETASIDE*D.trips.length;
