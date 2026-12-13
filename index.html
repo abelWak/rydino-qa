@@ -1124,7 +1124,7 @@ function setRating(id,n){const e=HIST.find(x=>x.id===id);if(e){e.rating=n;saveSt
    Plain fetch calls, no library. If the cloud cannot be reached the app falls back to the offline demo. */
 function isUuid(s){return /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(String(s||''));}
 function cloudStat(){const el=document.getElementById('cstat');if(!el)return;
-  el.textContent=CLOUD.on?'● Connected to the Rydino cloud (test database)':'○ Offline demo mode: nothing is saved to the cloud';}
+  el.textContent=CLOUD.on?'● Connected to the Rydino cloud (test database)':'○ Offline demo mode: nothing is saved to the cloud'+(CLOUD.err?' ('+CLOUD.err+')':'');}
 function saveSes(j){
   CLOUD.tok=j.access_token;CLOUD.ref=j.refresh_token;CLOUD.exp=j.expires_at||Math.floor(Date.now()/1000)+(j.expires_in||3600);
   if(j.user&&j.user.id)CLOUD.uid=j.user.id;
@@ -1132,7 +1132,7 @@ function saveSes(j){
 }
 async function authCall(path,body){
   const r=await fetch(SB.url+'/auth/v1/'+path,{method:'POST',headers:{apikey:SB.key,'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!r.ok)throw new Error('auth '+r.status);return r.json();
+  if(!r.ok){let m='';try{const j=await r.json();m=j.msg||j.message||j.error_description||j.error||'';}catch(e){}throw new Error('sign-in '+r.status+(m?': '+m:''));}return r.json();
 }
 async function newAnon(){saveSes(await authCall('signup',{data:{}}));}
 async function ensureTok(){
