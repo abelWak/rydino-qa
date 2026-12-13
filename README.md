@@ -1,0 +1,2 @@
+# rydino-qa
+Rydino repo
