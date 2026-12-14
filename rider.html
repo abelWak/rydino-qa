@@ -875,7 +875,7 @@ const PROMOS = {RYDINO5:5};
 const money = n => '$'+n.toFixed(2);
 function mins(mi){return Math.max(4,Math.round(mi*2.7+3));}
 function breakdown(mi,mult,air,toll){
-  const trip=Math.max(PRICING.minTrip,(PRICING.base+PRICING.perMile*mi+PRICING.perMin*mins(mi))*mult);
+  const trip=Math.round(Math.max(PRICING.minTrip,(PRICING.base+PRICING.perMile*mi+PRICING.perMin*mins(mi))*mult)*100)/100;
   const airport=air?PRICING.airportFee:0;   // rider pays one all-in fare; Rydino fees come out of the driver's share
   const tl=toll>0?Math.round(toll*100)/100:0;   // estimated tolls: the rider pays them, the driver gets them in full
   return {trip,airport,toll:tl,total:trip+airport+tl};
@@ -887,8 +887,9 @@ function balFor(key){const ts=D.trips.filter(t=>monthKey(t.ts)===key);return ts.
 function curBal(){return balFor(monthKey(Date.now()));}
 function driverReceipt(customer,toll){   // customer = everything the rider pays, tolls included
   toll=toll||0;const fareOnly=customer-toll;   // Rydino's fees are worked out on the fare without tolls
-  const booking=PRICING.bookingFee, insurance=fareOnly*PRICING.insuranceRate, card=fareOnly*CARD.rate+CARD.fixed;
-  const take=customer-booking-insurance-card;
+  const c2=x=>Math.round(x*100)/100;
+  const booking=PRICING.bookingFee, insurance=c2(fareOnly*PRICING.insuranceRate), card=c2(fareOnly*CARD.rate+CARD.fixed);
+  const take=c2(customer-booking-insurance-card);
   return {customer,toll,booking,insurance,card,take};
 }
 function fare(mi,mult,air,toll){return breakdown(mi,mult,air,toll).total;}
@@ -1137,7 +1138,7 @@ function addCancelled(){
   HIST.unshift({id:R.cloud||'t'+Date.now(),ts:Date.now(),dest:Object.assign({},R.dest),ride:r.id,rideName:r.name,trip:bk.trip,airport:bk.airport,toll:bk.toll,promoCode:'',disc:0,total:0,pm:payOf(R.pay).label,status:'cancelled',rating:0,driver:''});
   saveStore();
 }
-function setRating(id,n){const e=HIST.find(x=>x.id===id);if(e){e.rating=n;saveStore();}if(isUuid(id))cloudPatch(id,{rating:n});}
+function setRating(id,n){const e=HIST.find(x=>x.id===id);if(e){e.rating=n;saveStore();}if(isUuid(id))cloudRate(id,{p_rating:n});}
 
 /* ---------- cloud database (Supabase) ----------
    Plain fetch calls, no library. If the cloud cannot be reached the app falls back to the offline demo. */
@@ -1169,7 +1170,9 @@ async function api(method,path,body,prefer){
   if(!r.ok)throw new Error('db '+r.status+' '+(await r.text()).slice(0,120));
   const t=await r.text();return t?JSON.parse(t):null;
 }
-function cloudPatch(id,obj){if(!CLOUD.on)return Promise.resolve();return api('PATCH','rides?id=eq.'+id,obj,'return=minimal').catch(()=>{});}
+function cloudRpc(fn,id){if(!CLOUD.on)return Promise.resolve();return api('POST','rpc/'+fn,{p_id:id}).catch(()=>{});}
+function cloudCancel(id){return cloudRpc('cancel_ride',id);}
+function cloudRate(id,o){if(!CLOUD.on)return Promise.resolve();return api('POST','rpc/rate_ride',Object.assign({p_id:id},o)).catch(()=>{});}
 let _pt=null;
 function cloudProfilesSoon(){if(!CLOUD.on)return;clearTimeout(_pt);_pt=setTimeout(()=>{
   ['rider','driver'].forEach(role=>{const a=ACCT[role];if(!a.in)return;const tb=role==='rider'?'riders':'drivers';
@@ -1198,16 +1201,18 @@ async function tollFor(d){
     TOLL_CACHE[key]=res;return res;
   }catch(e){return {state:'unavailable',toll:0};}
 }
-async function cloudRequestRide(){
-  const d=R.dest,r=RIDES.find(x=>x.id===R.ride),bk=breakdown(d.mi,r.mult,d.airport,d.toll),disc=Math.min(R.promo,bk.total-1);
-  const rows=await api('POST','rides',Object.assign({rider_name:ACCT.rider.name,pickup_name:PICKUP.name,dest_name:d.name,dest_lat:d.lat,dest_lng:d.lng,miles:d.mi,
-    ride_type:r.name,trip_fare:bk.trip,airport_fee:bk.airport,promo_code:disc?R.promoCode:null,discount:disc,total:bk.total-disc,payment:payOf(R.pay).label,status:'requested'},bk.toll?{toll:bk.toll}:{}),'return=representation');
-  return rows[0];
+async function cloudRequestRide(){   // the server works out the price from the distance; the app only shows an estimate
+  const d=R.dest,r=RIDES.find(x=>x.id===R.ride);
+  const out=await api('POST','rpc/request_ride',{p_pickup_name:PICKUP.name,p_pickup_lat:PICKUP.lat,p_pickup_lng:PICKUP.lng,
+    p_dest_name:d.name,p_dest_lat:d.lat,p_dest_lng:d.lng,p_miles:d.mi,p_ride_type:r.name,
+    p_promo:(R.promo&&R.promoCode)?R.promoCode:null,p_payment:payOf(R.pay).label,p_airport_hint:!!d.airport});
+  return Array.isArray(out)?out[0]:out;
 }
 async function pullHistory(){
   const rows=await api('GET',`rides?or=(rider_id.eq.${CLOUD.uid},driver_id.eq.${CLOUD.uid})&select=*&order=created_at.desc&limit=100`);
   HIST.splice(0,HIST.length,...HIST.filter(x=>isUuid(x.id)));D.trips=D.trips.filter(x=>isUuid(x.id));   // real data replaces the example trips
   try{D.payouts=await api('GET','payouts?select=*&order=month.desc');}catch(e){D.payouts=[];}
+  const earn={};if(APP!=='rider'){try{(await api('GET','ride_earnings?select=ride_id,take')).forEach(e=>{earn[e.ride_id]=+e.take;});}catch(e){}}
   let n=1;
   rows.forEach(r=>{
     if(r.rider_id===CLOUD.uid&&(r.status==='completed'||(r.status==='cancelled'&&r.driver_name))&&!HIST.some(x=>x.id===r.id)){
@@ -1216,7 +1221,7 @@ async function pullHistory(){
         promoCode:r.promo_code||'',disc:+r.discount,total:r.status==='cancelled'?0:+r.total,pm:r.payment,status:r.status,rating:r.rating||0,driver:r.driver_name||'',tip:+r.tip||0,comment:r.rider_comment||''});n++;}
     if(r.driver_id===CLOUD.uid&&r.status==='completed'&&!D.trips.some(x=>x.id===r.id)){
       const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0);
-      D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:r.driver_take!=null?+r.driver_take:Math.round(rc.take*100)/100,tip:+r.tip||0,comment:r.rider_comment||'',rider:r.rider_name||''});n++;}
+      D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:earn[r.id]!=null?earn[r.id]:rc.take,tip:+r.tip||0,comment:r.rider_comment||'',rider:r.rider_name||''});n++;}
     else if(r.driver_id===CLOUD.uid&&r.status==='completed'){const t=D.trips.find(x=>x.id===r.id);if(t&&((t.tip||0)!==(+r.tip||0)||(t.comment||'')!==(r.rider_comment||''))){t.tip=+r.tip||0;t.comment=r.rider_comment||'';t.rider=r.rider_name||'';n++;}}
   });
   if(getSeen()===null)putSeen(rows.filter(r=>r.driver_id===CLOUD.uid&&+r.tip>0).map(r=>r.id));
@@ -1590,13 +1595,13 @@ function renderRider(){
       <button class="btn ghost" id="cancel">Cancel request</button></div></div>`;
     clearTimer(R);R.req=null;
     const goDemo=()=>{clearTimer(R);R.req=null;R.cloud=null;R.step='pickup';R.eta=4;render();};
-    document.getElementById('cancel').onclick=()=>{clearTimer(R);R.req=null;if(R.cloud){cloudPatch(R.cloud,{status:'cancelled'});R.cloud=null;}R.step='options';render();};
-    document.getElementById('demo').onclick=()=>{if(R.cloud)cloudPatch(R.cloud,{status:'cancelled'});goDemo();};
+    document.getElementById('cancel').onclick=()=>{clearTimer(R);R.req=null;if(R.cloud){cloudCancel(R.cloud);R.cloud=null;}R.step='options';render();};
+    document.getElementById('demo').onclick=()=>{if(R.cloud)cloudCancel(R.cloud);goDemo();};
     if(CLOUD.on){
       const tk=R.req={};
       cloudRequestRide().then(row=>{
-        if(R.req!==tk){cloudPatch(row.id,{status:'cancelled'});return;}
-        R.cloud=row.id;
+        if(R.req!==tk){cloudCancel(row.id);return;}
+        R.cloud=row.id;R.row=row;
         R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status,driver_name`))[0];
           if(x&&x.status==='accepted'){clearTimer(R);R.req=null;R.driver=Object.assign({},DRIVERS[0],{name:x.driver_name||'Your driver'});R.step='pickup';R.eta=4;render();}}catch(e){}},2000);
       }).catch(()=>{if(R.req===tk){const m=document.getElementById('smsg');if(m)m.textContent='Could not reach the Rydino cloud. Using a demo driver.';R.timer=setTimeout(goDemo,1500);}});
@@ -1615,7 +1620,7 @@ function renderRider(){
         <div class="field"><span class="sq"></span><div class="grow"><div class="muted">Going to</div>${R.dest.name}</div></div>
         <div class="row"><button class="btn ghost" id="cancel">Cancel ride</button>${R.cloud?'':'<button class="btn dark" id="start">Demo: driver arrived</button>'}</div>
       </div></div>`;
-    document.getElementById('cancel').onclick=()=>{clearTimer(R);if(R.cloud)cloudPatch(R.cloud,{status:'cancelled'});addCancelled();R.cloud=null;R.step='home';render();};
+    document.getElementById('cancel').onclick=()=>{clearTimer(R);if(R.cloud)cloudCancel(R.cloud);addCancelled();R.cloud=null;R.step='home';render();};
     const stb=document.getElementById('start');if(stb)stb.onclick=()=>{R.step='trip';render();};
     clearTimer(R);
     const mv=carMover('approach');let t=0;
@@ -1671,7 +1676,10 @@ function renderRider(){
       else{R.promo=0;R.promoCode=c;R.promoMsg=c?'That code is not valid.':'Enter a code first.';}renderRider();};
   }
   if(s==='done'){
-    const d=R.dest,r=RIDES.find(x=>x.id===R.ride),bk=breakdown(d.mi,r.mult,d.airport,d.toll),f0=bk.total,disc=Math.min(R.promo,f0-1),f=f0-disc,pm=payOf(R.pay);
+    const d=R.dest,r=RIDES.find(x=>x.id===R.ride),pm=payOf(R.pay);
+    let bk=breakdown(d.mi,r.mult,d.airport,d.toll),f0=bk.total,disc=Math.min(R.promo,f0-1);
+    if(R.cloud&&R.row){const w=R.row;bk={trip:+w.trip_fare,airport:+w.airport_fee,toll:+w.toll||0};bk.total=bk.trip+bk.airport+bk.toll;f0=bk.total;disc=+w.discount||0;}
+    const f=f0-disc;
     if(!R.saved){R.saved=true;R.lastId=addRiderTrip(d,r,bk,disc,pm);}
     phone.innerHTML=header('Trip complete')+`<div class="screen"><div class="sheet" style="max-height:none;flex:1;justify-content:flex-start;overflow-y:auto">
       <p class="muted center">Total for your ride to ${d.name}</p>
@@ -1702,8 +1710,8 @@ function renderRider(){
     document.getElementById('fin').onclick=()=>{
       const he=HIST.find(x=>x.id===R.lastId);const cm=R.comment.trim().slice(0,280);
       if(he){he.tip=R.tip;he.comment=cm;saveStore();}
-      if(isUuid(R.lastId)&&(R.tip||cm))cloudPatch(R.lastId,{tip:R.tip,rider_comment:cm||null});
-      R.tip=0;R.tipOther=false;R.comment='';R.step='home';R.rating=0;R.dest=null;R.promo=0;R.promoCode='';R.promoMsg='';R.saved=false;R.lastId=null;R.cloud=null;render();};
+      if(isUuid(R.lastId)&&(R.tip||cm))cloudRate(R.lastId,{p_tip:R.tip,p_comment:cm||null});
+      R.tip=0;R.tipOther=false;R.comment='';R.step='home';R.rating=0;R.dest=null;R.promo=0;R.promoCode='';R.promoMsg='';R.saved=false;R.lastId=null;R.cloud=null;R.row=null;render();};
   }
 }
 
@@ -1733,7 +1741,7 @@ function renderDriver(){
     if(on&&CLOUD.on){D.skip=D.skip||[];
       D.poll=setInterval(async()=>{try{
         const since=new Date(Date.now()-120000).toISOString();
-        const rows=await api('GET',`rides?status=eq.requested&created_at=gte.${since}&select=*&order=created_at.asc&limit=10`);
+        const rows=await api('GET',`driver_open_requests?select=*&order=created_at.asc&limit=10`);
         const r=rows.find(x=>!D.skip.includes(x.id));
         if(r&&D.step==='online'){clearTimer(D);D.req=reqFromRow(r);D.step='request';render();}
       }catch(e){}},2500);}
@@ -1753,9 +1761,8 @@ function renderDriver(){
     document.getElementById('no').onclick=()=>{clearTimer(D);if(q.id){D.skip=D.skip||[];D.skip.push(q.id);}D.step='online';render();};
     document.getElementById('yes').onclick=async()=>{clearTimer(D);
       if(q.id&&CLOUD.on){
-        try{const x=await api('PATCH',`rides?id=eq.${q.id}&status=eq.requested`,{status:'accepted',driver_id:CLOUD.uid,driver_name:ACCT.driver.name,accepted_at:new Date().toISOString()},'return=representation');
-          if(!x||!x.length){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();return;}
-          D.cloud=q.id;}catch(e){D.step='online';render();return;}
+        try{await api('POST','rpc/accept_ride',{p_id:q.id});D.cloud=q.id;}
+        catch(e){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();return;}
       }
       D.step='toPickup';render();};
     D.timer=setInterval(()=>{left--;const c=document.getElementById('cd');if(c)c.textContent=left+' s';if(left<=0){clearTimer(D);if(q.id){D.skip=D.skip||[];D.skip.push(q.id);}D.step='online';render();}},1000);
@@ -1770,8 +1777,8 @@ function renderDriver(){
         <button class="btn main" id="go">Start trip</button>
         <button class="btn ghost" id="cx">Cancel pickup</button>
       </div></div>`;
-    document.getElementById('go').onclick=()=>{if(D.cloud)cloudPatch(D.cloud,{status:'in_progress'});D.step='trip';render();};
-    document.getElementById('cx').onclick=()=>{if(D.cloud){cloudPatch(D.cloud,{status:'cancelled'});D.cloud=null;}D.step='online';render();};
+    document.getElementById('go').onclick=()=>{if(D.cloud)cloudRpc('start_ride',D.cloud);D.step='trip';render();};
+    document.getElementById('cx').onclick=()=>{if(D.cloud){cloudCancel(D.cloud);D.cloud=null;}D.step='online';render();};
     if(D.cloud)D.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${D.cloud}&select=status`))[0];
       if(x&&x.status==='cancelled'){clearTimer(D);D.cloud=null;D.step='online';render();}}catch(e){}},2000);
   }
@@ -1787,8 +1794,7 @@ function renderDriver(){
     const mv=carMover('route');let t=0;
     clearTimer(D);D.timer=setInterval(()=>{t++;const k=Math.min(1,t/80);mv(k);document.getElementById('dbar').style.width=(k*100)+'%';
       if(k>=1)clearTimer(D);},120);
-    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});if(D.cloud){const cid=D.cloud,ts=new Date().toISOString();D.cloud=null;
-      api('PATCH','rides?id=eq.'+cid,{status:'completed',completed_at:ts,driver_take:q.pay,kickback:SETASIDE},'return=minimal').catch(()=>cloudPatch(cid,{status:'completed',completed_at:ts}));}saveStore();D.step='done';render();};
+    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});if(D.cloud){const cid=D.cloud;D.cloud=null;cloudRpc('complete_ride',cid);}saveStore();D.step='done';render();};
   }
   if(s==='done'){
     const rc=D.req.rc, bal=curBal();
