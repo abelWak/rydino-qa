@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0a56c9">
+<title>Rydino Admin</title>
+<style>
+:root{--bg:#f4f7fc;--card:#fff;--ink:#0d1b33;--mut:#5b6b86;--line:#dde5f2;--blue:#046bff;--navy:#0b3fa6;--ok:#0f7a4a;--warn:#a65b00;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#0a1220;--card:#121c30;--ink:#e8eefc;--mut:#98a7c5;--line:#233250;--blue:#1a6bf0;--navy:#8bbaff;--ok:#5fd39b;--warn:#ffb85c;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px 40px}
+.wrap{max-width:1000px;margin:0 auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 0 10px}
+h1{font-size:20px;margin:0}h1 span{color:var(--blue)}
+button,input,select{font:inherit}
+.btn{border:0;border-radius:10px;padding:9px 14px;background:var(--blue);color:#fff;font-weight:600;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--navy);border:1px solid var(--line)}
+.btn.sm{padding:6px 10px;font-size:13px;border-radius:8px}
+.btn.bad{background:var(--bad)}
+.btn:disabled{opacity:.5;cursor:default}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
+input,select{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}
+.login{max-width:380px;margin:12vh auto 0}
+.err{color:var(--bad);margin-top:10px;font-size:14px;min-height:20px}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding:4px 0}
+.tab{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:8px 16px;cursor:pointer;white-space:nowrap}
+.tab.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.stat b{display:block;font-size:22px;margin-top:4px}.stat small{color:var(--mut)}
+.row{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.row .l{min-width:0}.row .r{text-align:right;white-space:nowrap}
+.mut{color:var(--mut);font-size:13px}
+.pill{display:inline-block;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;border:1px solid var(--line)}
+.pill.completed,.pill.approved,.pill.paid{color:var(--ok)}
+.pill.cancelled,.pill.suspended{color:var(--bad)}
+.pill.pending,.pill.requested,.pill.accepted,.pill.in_progress,.pill.arrived{color:var(--warn)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 2px}.bar>*{width:auto;flex:1 1 140px}
+.cmt{margin-top:4px;font-style:italic;color:var(--mut);font-size:13px;overflow-wrap:anywhere}
+.empty{color:var(--mut);padding:18px 0;text-align:center}
+.hide{display:none}
+</style></head>
+<body><div class="wrap">
+
+<div id="login" class="card login hide">
+  <h1><span>Rydino</span> Admin</h1>
+  <p class="mut">Sign in with the admin email.</p>
+  <form id="lf">
+    <label for="em">Email</label><input id="em" type="email" autocomplete="username" required>
+    <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required>
+    <div class="err" id="lerr"></div>
+    <button class="btn" style="width:100%;margin-top:6px" id="lbtn">Sign in</button>
+  </form>
+</div>
+
+<div id="app" class="hide">
+  <header><h1><span>Rydino</span> Admin</h1>
+    <div><button class="btn ghost sm" id="refresh">Refresh</button> <button class="btn ghost sm" id="out">Sign out</button></div></header>
+  <div class="tabs" id="tabs"></div>
+  <div id="view"></div>
+</div>
+
+</div>
+<script>
+const SB='https://fpznsafttsueepcizetj.supabase.co';
+const KEY='sb_publishable_J7gjCoHHWvyYnhALE-isjQ_0b-65pOt';
+const SES='rydino_admin_session';
+let S=null, D={rides:[],drivers:[],riders:[],earn:[],bal:[]}, TAB='overview', FILT={status:'all',q:''};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=n=>'$'+(Number(n)||0).toFixed(2);
+const fdate=t=>t?new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
+const mname=m=>{const d=new Date(String(m).slice(0,7)+'-15T12:00:00');return d.toLocaleString([], {month:'long',year:'numeric'});};
+
+function saveS(){try{localStorage.setItem(SES,JSON.stringify({refresh:S.refresh}));}catch(e){}}
+async function authCall(path,body){
+  const r=await fetch(SB+'/auth/v1/'+path,{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error_description||j.msg||j.message||('Sign-in failed ('+r.status+')'));
+  return j;
+}
+function setS(j){S={tok:j.access_token,refresh:j.refresh_token,exp:Date.now()+((j.expires_in||3600)-60)*1000};saveS();}
+async function ensureTok(){
+  if(S&&Date.now()<S.exp)return;
+  if(!S||!S.refresh)throw new Error('signed out');
+  setS(await authCall('token?grant_type=refresh_token',{refresh_token:S.refresh}));
+}
+async function api(method,path,body){
+  await ensureTok();
+  const r=await fetch(SB+'/rest/v1/'+path,{method,headers:{apikey:KEY,Authorization:'Bearer '+S.tok,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const t=await r.text();let j=null;try{j=t?JSON.parse(t):null;}catch(e){}
+  if(!r.ok)throw new Error((j&&(j.message||j.hint))||('Request failed ('+r.status+')'));
+  return j;
+}
+async function load(){
+  $('view').innerHTML='<div class="empty">Loading…</div>';
+  try{
+    const [rides,drivers,riders,earn,bal]=await Promise.all([
+      api('GET','rides?select=*&order=created_at.desc&limit=1000'),
+      api('GET','drivers?select=*&order=created_at.desc'),
+      api('GET','riders?select=id,name,phone'),
+      api('GET','ride_earnings?select=ride_id,take'),
+      api('POST','rpc/admin_balances',{})]);
+    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[]};
+    render();
+  }catch(e){
+    if(/not allowed/i.test(e.message)||/permission denied/i.test(e.message)){signOut('This account is not an admin.');return;}
+    $('view').innerHTML='<div class="card"><b>Could not load.</b><div class="mut">'+esc(e.message)+'</div></div>';
+  }
+}
+function tabs(){
+  const pend=D.drivers.filter(d=>d.status==='pending').length;
+  const unpaid=D.bal.filter(b=>b.status!=='paid').length;
+  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')]];
+  $('tabs').innerHTML=T.map(([k,l])=>'<button class="tab'+(k===TAB?' on':'')+'" data-t="'+k+'">'+esc(l)+'</button>').join('');
+  $('tabs').querySelectorAll('.tab').forEach(b=>b.onclick=()=>{TAB=b.dataset.t;render();});
+}
+function render(){
+  tabs();
+  const v=$('view');
+  if(TAB==='overview')v.innerHTML=ovHtml();
+  else if(TAB==='trips'){v.innerHTML=tripsShell();bindTrips();drawTrips();}
+  else if(TAB==='drivers'){v.innerHTML=drvHtml();bindDrv();}
+  else {v.innerHTML=payHtml();bindPay();}
+}
+function ovHtml(){
+  const done=D.rides.filter(r=>r.status==='completed');
+  const gross=done.reduce((a,r)=>a+Number(r.total||0),0), tips=done.reduce((a,r)=>a+Number(r.tip||0),0);
+  const owed=D.bal.filter(b=>b.status!=='paid').reduce((a,b)=>a+Number(b.amount||0),0);
+  const open=D.rides.filter(r=>['requested','accepted','arrived','in_progress'].includes(r.status)).length;
+  const pend=D.drivers.filter(d=>d.status==='pending').length;
+  const recent=D.rides.slice(0,5);
+  return '<div class="stats">'
+   +st('Completed trips',done.length)+st('Total booked',money(gross))+st('Tips paid by riders',money(tips))
+   +st('Owed to drivers (unpaid)',money(owed))+st('Trips in progress',open)+st('Drivers waiting for approval',pend)
+   +st('Riders',D.riders.length)+st('Drivers',D.drivers.length)+'</div>'
+   +'<div class="card"><b>Latest trips</b>'+(recent.length?recent.map(tripRow).join(''):'<div class="empty">No trips yet.</div>')+'</div>';
+}
+const st=(l,v)=>'<div class="stat"><small>'+esc(l)+'</small><b>'+esc(v)+'</b></div>';
+function tripRow(r){
+  const take=(D.earn.find(e=>e.ride_id===r.id)||{}).take;
+  return '<div class="row"><div class="l"><b>'+esc(r.rider_name||'Rider')+'</b> → '+esc(r.dest_name||'?')
+   +'<div class="mut">'+esc(fdate(r.created_at))+' · '+esc(r.ride_type||'')+' · driver: '+esc(r.driver_name||'—')+(r.miles?' · '+esc(Number(r.miles).toFixed(1))+' mi':'')+'</div>'
+   +(r.rider_comment?'<div class="cmt">“'+esc(r.rider_comment)+'”</div>':'')+'</div>'
+   +'<div class="r"><b>'+money(r.total)+'</b><div class="mut">'+(Number(r.tip)>0?'tip '+money(r.tip)+' · ':'')+(take!=null?'driver '+money(take):'')+'</div>'
+   +'<span class="pill '+esc(r.status)+'">'+esc(String(r.status||'').replace('_',' '))+'</span></div></div>';
+}
+function tripsShell(){
+  return '<div class="card"><div class="bar"><select id="fs"><option value="all">All statuses</option>'
+   +['requested','accepted','in_progress','completed','cancelled'].map(s=>'<option value="'+s+'"'+(FILT.status===s?' selected':'')+'>'+s.replace('_',' ')+'</option>').join('')
+   +'</select><input id="fq" placeholder="Search rider, driver or place" value="'+esc(FILT.q)+'"></div><div id="tl"></div></div>';
+}
+function bindTrips(){$('fs').onchange=e=>{FILT.status=e.target.value;drawTrips();};$('fq').oninput=e=>{FILT.q=e.target.value;drawTrips();};}
+function drawTrips(){
+  const q=FILT.q.trim().toLowerCase();
+  const L=D.rides.filter(r=>(FILT.status==='all'||r.status===FILT.status)&&(!q||[r.rider_name,r.driver_name,r.dest_name,r.pickup_name].some(x=>String(x||'').toLowerCase().includes(q))));
+  $('tl').innerHTML=(L.length?L.map(tripRow).join(''):'<div class="empty">No trips match.</div>')+(L.length?'<div class="mut" style="margin-top:8px">'+L.length+' trip'+(L.length===1?'':'s')+'</div>':'');
+}
+function drvHtml(){
+  if(!D.drivers.length)return '<div class="card empty">No drivers yet.</div>';
+  const order={pending:0,approved:1,suspended:2};
+  const L=[...D.drivers].sort((a,b)=>(order[a.status]-order[b.status])||String(a.name).localeCompare(String(b.name)));
+  return '<div class="card">'+L.map(d=>{
+    const n=D.rides.filter(r=>r.driver_id===d.id&&r.status==='completed').length;
+    const btns=(d.status!=='approved'?'<button class="btn sm" data-id="'+esc(d.id)+'" data-s="approved">Approve</button> ':'')
+      +(d.status!=='suspended'?'<button class="btn sm bad" data-id="'+esc(d.id)+'" data-s="suspended">Suspend</button>':'');
+    return '<div class="row"><div class="l"><b>'+esc(d.name||'Unnamed driver')+'</b> <span class="pill '+esc(d.status)+'">'+esc(d.status)+'</span>'
+     +'<div class="mut">'+esc([d.vehicle,d.plate,d.phone].filter(Boolean).join(' · ')||'No vehicle details')+' · '+n+' completed trip'+(n===1?'':'s')+' · joined '+esc(fdate(d.created_at))+'</div></div>'
+     +'<div class="r">'+btns+'</div></div>';}).join('')+'</div>';
+}
+function bindDrv(){
+  $('view').querySelectorAll('button[data-id]').forEach(b=>b.onclick=async()=>{
+    const d=D.drivers.find(x=>x.id===b.dataset.id);
+    if(b.dataset.s==='suspended'&&!confirm('Suspend '+(d&&d.name||'this driver')+'? They will stop seeing ride requests.'))return;
+    b.disabled=true;
+    try{await api('POST','rpc/admin_set_driver_status',{p_id:b.dataset.id,p_status:b.dataset.s});await load();}
+    catch(e){alert('Could not change status: '+e.message);b.disabled=false;}
+  });
+}
+function curMonth(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
+function payHtml(){
+  if(!D.bal.length)return '<div class="card empty">No completed trips yet, so no balances.</div>';
+  const unpaid=D.bal.filter(b=>b.status!=='paid').reduce((a,b)=>a+Number(b.amount),0);
+  return '<div class="card"><div class="row" style="border:0;padding-top:0"><div class="l"><b>Monthly balances</b><div class="mut">Take-home + tips + $0.20 per trip. Unpaid total: '+money(unpaid)+'</div></div>'
+   +'<div class="r"><button class="btn ghost sm" id="csv">Download CSV</button></div></div>'
+   +D.bal.map((b,i)=>{const cur=String(b.month).slice(0,7)===curMonth();
+     return '<div class="row"><div class="l"><b>'+esc(b.driver_name)+'</b> · '+esc(mname(b.month))+(cur?' <span class="mut">(month not over)</span>':'')
+      +'<div class="mut">'+b.trips+' trip'+(b.trips===1?'':'s')+' · take-home '+money(b.take)+' · tips '+money(b.tips)+' · set-aside '+money(b.setaside)+'</div>'
+      +(b.status==='paid'?'<div class="mut">Paid '+esc(fdate(b.paid_at))+'</div>':'')+'</div>'
+      +'<div class="r"><b>'+money(b.amount)+'</b><div>'
+      +(b.status==='paid'?'<span class="pill paid">paid</span> <button class="btn ghost sm" data-i="'+i+'" data-p="0">Undo</button>'
+        :'<button class="btn sm" data-i="'+i+'" data-p="1">Mark paid</button>')+'</div></div></div>';}).join('')+'</div>';
+}
+function bindPay(){
+  const c=$('csv');if(c)c.onclick=()=>{
+    const rows=[['Driver','Month','Trips','Take-home','Tips','Set-aside','Amount','Status','Paid at']].concat(D.bal.map(b=>[b.driver_name,String(b.month).slice(0,7),b.trips,b.take,b.tips,b.setaside,b.amount,b.status,b.paid_at||'']));
+    const csv=rows.map(r=>r.map(x=>{x=String(x==null?'':x);if(/^[=+\-@]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';}).join(',')).join('\n');
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='rydino-balances.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};
+  $('view').querySelectorAll('button[data-i]').forEach(b=>b.onclick=async()=>{
+    const x=D.bal[+b.dataset.i], paid=b.dataset.p==='1';
+    const cur=String(x.month).slice(0,7)===curMonth();
+    const msg=paid?(cur?'This month is not over yet — later trips and tips will NOT be included once marked paid.\n\n':'')+'Mark '+x.driver_name+' · '+mname(x.month)+' as paid ('+money(x.amount)+')?\nDo this only after you have sent the money.'
+                  :'Undo the paid mark for '+x.driver_name+' · '+mname(x.month)+'?';
+    if(!confirm(msg))return;
+    b.disabled=true;
+    try{await api('POST','rpc/admin_mark_paid',{p_driver:x.driver_id,p_month:String(x.month).slice(0,10),p_paid:paid});await load();}
+    catch(e){alert('Could not update: '+e.message);b.disabled=false;}
+  });
+}
+function show(app){$('login').classList.toggle('hide',app);$('app').classList.toggle('hide',!app);}
+function signOut(msg){S=null;try{localStorage.removeItem(SES);}catch(e){}$('pw').value='';$('lerr').textContent=msg||'';show(false);}
+$('lf').onsubmit=async e=>{
+  e.preventDefault();$('lerr').textContent='';$('lbtn').disabled=true;
+  try{
+    setS(await authCall('token?grant_type=password',{email:$('em').value.trim(),password:$('pw').value}));
+    $('pw').value='';show(true);await load();
+  }catch(er){$('lerr').textContent=/invalid/i.test(er.message)?'Email or password is not right.':er.message;}
+  $('lbtn').disabled=false;
+};
+$('out').onclick=()=>signOut('');
+$('refresh').onclick=load;
+(async function init(){
+  let ref=null;try{ref=(JSON.parse(localStorage.getItem(SES)||'null')||{}).refresh;}catch(e){}
+  if(ref){S={refresh:ref,exp:0};try{await ensureTok();show(true);await load();return;}catch(e){S=null;}}
+  show(false);
+})();
+</script></body></html>
