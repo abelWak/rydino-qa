@@ -804,6 +804,10 @@ p{margin:0}
 .field input{width:100%;border:0;outline:0;background:transparent;color:var(--ink);font:500 15px var(--body);padding:2px 0}
 .field:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 20%,transparent)}
 .clr{border:0;background:transparent;color:var(--muted);font-size:22px;cursor:pointer;padding:0 4px}
+#toast{position:fixed;left:50%;top:14px;transform:translate(-50%,-140%);z-index:9999;width:min(92vw,380px);box-sizing:border-box;background:var(--ink);color:var(--bg);border-radius:14px;padding:12px 16px;font:500 14px var(--body);box-shadow:0 8px 24px rgba(0,0,0,.28);cursor:pointer;transition:transform .35s ease;pointer-events:none}
+#toast.show{transform:translate(-50%,0);pointer-events:auto}
+#toast b{font:600 15px var(--display)}
+@media (prefers-reduced-motion:reduce){#toast{transition:none}}
 .tips{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
 .tip{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:8px 14px;font:600 14px var(--body);cursor:pointer}
 .tip.on{background:var(--brand);border-color:var(--brand);color:#fff}
@@ -1188,8 +1192,37 @@ async function pullHistory(){
       D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:r.driver_take!=null?+r.driver_take:Math.round(rc.take*100)/100,tip:+r.tip||0,comment:r.rider_comment||'',rider:r.rider_name||''});n++;}
     else if(r.driver_id===CLOUD.uid&&r.status==='completed'){const t=D.trips.find(x=>x.id===r.id);if(t&&((t.tip||0)!==(+r.tip||0)||(t.comment||'')!==(r.rider_comment||''))){t.tip=+r.tip||0;t.comment=r.rider_comment||'';t.rider=r.rider_name||'';n++;}}
   });
+  if(getSeen()===null)putSeen(rows.filter(r=>r.driver_id===CLOUD.uid&&+r.tip>0).map(r=>r.id));
   HIST.sort((a,b)=>b.ts-a.ts);
   if(n){saveStore();if(['history','daccount','dhistory','account'].includes(mode==='rider'?R.step:D.step))render();}
+}
+const SEEN_KEY='rydino_seen_tips';
+function getSeen(){try{const s=localStorage.getItem(SEEN_KEY);return s===null?null:JSON.parse(s);}catch(e){return [];}}
+function putSeen(a){try{localStorage.setItem(SEEN_KEY,JSON.stringify(a.slice(-200)));}catch(e){}}
+function showToast(title,sub){
+  let el=document.getElementById('toast');
+  if(!el){el=document.createElement('div');el.id='toast';el.setAttribute('role','status');document.body.appendChild(el);}
+  el.innerHTML='<b>'+title+'</b><br><span>'+sub+'</span>';el.classList.add('show');
+  el.onclick=()=>{el.classList.remove('show');if(ACCT.driver.in){if(mode!=='driver')setMode('driver');D.step='dhistory';render();}};
+  clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),9000);
+}
+let _tipBusy=false;
+async function checkTips(){
+  if(!CLOUD.on||!ACCT.driver.in||_tipBusy)return;_tipBusy=true;
+  try{
+    const rows=await api('GET',`rides?driver_id=eq.${CLOUD.uid}&status=eq.completed&tip=gt.0&select=id,tip,rider_name,rider_comment&order=completed_at.desc&limit=30`);
+    const seen=getSeen()||[];
+    const fresh=rows.filter(r=>!seen.includes(r.id));
+    rows.forEach(r=>{const t=D.trips.find(x=>x.id===r.id);if(t){t.tip=+r.tip;t.comment=r.rider_comment||t.comment||'';}});
+    if(fresh.length){
+      putSeen(seen.concat(fresh.map(r=>r.id)));saveStore();
+      const one=fresh.length===1?fresh[0]:null,total=fresh.reduce((a,r)=>a+ +r.tip,0);
+      showToast(one?'You received a '+money(+one.tip)+' tip':'You received '+fresh.length+' new tips',
+        one?esc(one.rider_name||'A rider')+(one.rider_comment?': “'+esc(one.rider_comment.slice(0,80))+'”':''):money(total)+' total. Tap to see them.');
+      if(mode==='driver'&&['dhistory','ddetail','daccount'].includes(D.step))render();
+    }
+  }catch(e){}
+  _tipBusy=false;
 }
 async function cloudInit(){
   try{
@@ -1200,6 +1233,7 @@ async function cloudInit(){
     }else await newAnon();
     CLOUD.on=true;cloudStat();cloudProfilesSoon();
     await pullHistory();
+    setInterval(checkTips,6000);
   }catch(e){CLOUD.on=false;CLOUD.err=String(e&&e.message||e);cloudStat();}
 }
 
