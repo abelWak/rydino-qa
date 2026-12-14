@@ -1270,11 +1270,19 @@ async function signOutAll(){
 const SEEN_KEY='rydino_seen_tips_'+APP;
 function getSeen(){try{const s=localStorage.getItem(SEEN_KEY);return s===null?null:JSON.parse(s);}catch(e){return [];}}
 function putSeen(a){try{localStorage.setItem(SEEN_KEY,JSON.stringify(a.slice(-200)));}catch(e){}}
-function showToast(title,sub){
+const BASE_TITLE=document.title;
+function notifyNative(title,body){   // phone buzz, tab title, and a system notification if the app is in the background and the rider allowed it
+  try{if(navigator.vibrate)navigator.vibrate([200,100,200]);}catch(e){}
+  try{if(document.hidden){document.title='\u25CF '+title;
+    const back=()=>{if(!document.hidden){document.title=BASE_TITLE;document.removeEventListener('visibilitychange',back);}};document.addEventListener('visibilitychange',back);}}catch(e){}
+  try{if(document.hidden&&'Notification' in window&&Notification.permission==='granted')new Notification(title,{body});}catch(e){}
+}
+function askNotifyOnce(){try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission();}catch(e){}}
+function showToast(title,sub,tap){
   let el=document.getElementById('toast');
   if(!el){el=document.createElement('div');el.id='toast';el.setAttribute('role','status');document.body.appendChild(el);}
   el.innerHTML='<b>'+title+'</b><br><span>'+sub+'</span>';el.classList.add('show');
-  el.onclick=()=>{el.classList.remove('show');if(ACCT.driver.in){if(mode!=='driver')setMode('driver');D.step='dhistory';render();}};
+  el.onclick=()=>{el.classList.remove('show');if(tap){tap();return;}if(ACCT.driver.in&&APP!=='rider'){if(mode!=='driver')setMode('driver');D.step='dhistory';render();}};
   clearTimeout(el._t);el._t=setTimeout(()=>el.classList.remove('show'),9000);
 }
 let _tipBusy=false;
@@ -1585,7 +1593,7 @@ function renderRider(){
     phone.querySelectorAll('.ride').forEach(b=>b.onclick=()=>{R.ride=b.dataset.id;renderRider();});
     document.getElementById('change').onclick=()=>{R.step='home';render();};
     document.getElementById('paybtn').onclick=()=>{R.back='options';R.step='payment';render();};
-    document.getElementById('req').onclick=()=>{R.step='searching';render();};
+    document.getElementById('req').onclick=()=>{askNotifyOnce();R.step='searching';render();};
   }
   if(s==='searching'){
     phone.innerHTML=header('Finding a driver')+`<div class="screen">
@@ -1603,7 +1611,8 @@ function renderRider(){
         if(R.req!==tk){cloudCancel(row.id);return;}
         R.cloud=row.id;R.row=row;
         R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status,driver_name`))[0];
-          if(x&&x.status==='accepted'){clearTimer(R);R.req=null;R.driver=Object.assign({},DRIVERS[0],{name:x.driver_name||'Your driver'});R.step='pickup';R.eta=4;render();}}catch(e){}},2000);
+          if(x&&x.status==='accepted'){clearTimer(R);R.req=null;R.driver=Object.assign({},DRIVERS[0],{name:x.driver_name||'Your driver'});R.step='pickup';R.eta=4;render();
+          const t1=esc(R.driver.name)+' accepted your ride',t2='Arriving in about 4 min';showToast(t1,t2);notifyNative(R.driver.name+' accepted your ride',t2);}}catch(e){}},2000);
       }).catch(()=>{if(R.req===tk){const m=document.getElementById('smsg');if(m)m.textContent='Could not reach the Rydino cloud. Using a demo driver.';R.timer=setTimeout(goDemo,1500);}});
       setTimeout(()=>{const b=document.getElementById('demo');if(b&&R.step==='searching'){b.style.display='';const m=document.getElementById('smsg');if(m)m.textContent='No drivers online yet. We will keep looking.';}},15000);
     }else{
@@ -1630,7 +1639,7 @@ function renderRider(){
       if(k>=1){clearInterval(R.timer);R.timer=null;}},200);
     if(R.cloud)R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status`))[0];
       if(x&&x.status==='in_progress'){clearTimer(R);R.step='trip';render();}
-      else if(x&&x.status==='cancelled'){clearTimer(R);R.cloud=null;R.step='home';render();}}catch(e){}},2000);
+      else if(x&&x.status==='cancelled'){clearTimer(R);R.cloud=null;R.step='home';render();showToast('Your driver cancelled','You can request another ride.');notifyNative('Your driver cancelled','You can request another ride.');}}catch(e){}},2000);
   }
   if(s==='trip'){
     const d=R.dest;
