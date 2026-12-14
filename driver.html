@@ -679,16 +679,16 @@ svg.leaflet-image-layer.leaflet-interactive path {
 :root{
   --bg:#eef1f6; --surface:#ffffff; --ink:#0f1b33; --muted:#5d6a82; --line:#dde3ee;
   --brand:#0a56c9; --brand-ink:#ffffff; --action:#f5a524; --action-ink:#1a1204;
-  --route:#0f9d94; --good:#1e8a4c; --map1:#f1eee7; --map2:#a8d2f2; --road:#ffffff; --park:#c9e5b9; --blk:#ece8df; --bld:#ddd7ca; --casing:#d6d0c3; --art:#fff6d8; --artc:#e8c76a; --hwy:#f9c76a; --hwyc:#dd9a2b; --tree:#9fce8a; --hdr:#ffffff; --icon:#0a56c9; --lbl:#6b6558; --rail:#b9b3a6;
+  --route:#046bff; --good:#0b4fb8; --map1:#f1eee7; --map2:#a8d2f2; --road:#ffffff; --park:#c9e5b9; --blk:#ece8df; --bld:#ddd7ca; --casing:#d6d0c3; --art:#fff6d8; --artc:#e8c76a; --hwy:#f9c76a; --hwyc:#dd9a2b; --tree:#9fce8a; --hdr:#ffffff; --icon:#0a56c9; --lbl:#6b6558; --rail:#b9b3a6;
   --display:'Sora',system-ui,sans-serif; --body:'Inter',system-ui,sans-serif;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#0a1220; --surface:#142038; --ink:#eaf0fb; --muted:#9fb0cc; --line:#263654;
-  --brand:#0b1630; --brand-ink:#ffffff; --route:#35c9bd; --good:#4cc47f;
+  --brand:#0b1630; --brand-ink:#ffffff; --route:#5aa2ff; --good:#7db4ff;
    --map1:#1b2130; --map2:#16314c; --road:#39425a; --park:#1d3b2e; --blk:#202739; --bld:#2a3248; --casing:#141a27; --art:#4b4a3e; --artc:#2c2b22; --hwy:#9a7428; --hwyc:#4d3a12; --tree:#2b5440; --hdr:#142038; --icon:#7fb0ff; --lbl:#a9b3ca; --rail:#4a5268; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#0a1220; --surface:#142038; --ink:#eaf0fb; --muted:#9fb0cc; --line:#263654;
-  --brand:#0b1630; --brand-ink:#ffffff; --route:#35c9bd; --good:#4cc47f;
+  --brand:#0b1630; --brand-ink:#ffffff; --route:#5aa2ff; --good:#7db4ff;
    --map1:#1b2130; --map2:#16314c; --road:#39425a; --park:#1d3b2e; --blk:#202739; --bld:#2a3248; --casing:#141a27; --art:#4b4a3e; --artc:#2c2b22; --hwy:#9a7428; --hwyc:#4d3a12; --tree:#2b5440; --hdr:#142038; --icon:#7fb0ff; --lbl:#a9b3ca; --rail:#4a5268; color-scheme:dark}
 *{box-sizing:border-box}
 body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15px;
@@ -918,7 +918,7 @@ function osmInit(el,o){
   if(MAP&&MAP.map){try{MAP.map.remove();}catch(e){}}
   const map=L.map(el,{zoomControl:false,attributionControl:true,scrollWheelZoom:false,zoomSnap:0.25});
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
-  const C=p=>[p.lat,p.lng], route=getComputedStyle(document.documentElement).getPropertyValue('--route').trim()||'#0f9d94';
+  const C=p=>[p.lat,p.lng], route=getComputedStyle(document.documentElement).getPropertyValue('--route').trim()||"#046bff";
   const ctl={map,pts:[],car:null};MAP=ctl;
   let a=null,b=null;
   if(o.showRoute&&o.from&&o.to){a=o.from;b=o.to;}
