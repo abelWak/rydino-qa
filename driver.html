@@ -678,17 +678,17 @@ svg.leaflet-image-layer.leaflet-interactive path {
 /* Layout: switcher on top, one phone-sized app below. Navy ground, amber for the main action, teal for the route. */
 :root{
   --bg:#eef1f6; --surface:#ffffff; --ink:#0f1b33; --muted:#5d6a82; --line:#dde3ee;
-  --brand:#0a56c9; --brand-ink:#ffffff; --action:#f5a524; --action-ink:#1a1204;
+  --brand:#0a56c9; --brand-ink:#ffffff; --action:#0b3fa6; --action-ink:#ffffff; --cta:#046bff;
   --route:#046bff; --good:#0b4fb8; --map1:#f1eee7; --map2:#a8d2f2; --road:#ffffff; --park:#c9e5b9; --blk:#ece8df; --bld:#ddd7ca; --casing:#d6d0c3; --art:#fff6d8; --artc:#e8c76a; --hwy:#f9c76a; --hwyc:#dd9a2b; --tree:#9fce8a; --hdr:#ffffff; --icon:#0a56c9; --lbl:#6b6558; --rail:#b9b3a6;
   --display:'Sora',system-ui,sans-serif; --body:'Inter',system-ui,sans-serif;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#0a1220; --surface:#142038; --ink:#eaf0fb; --muted:#9fb0cc; --line:#263654;
-  --brand:#0b1630; --brand-ink:#ffffff; --route:#5aa2ff; --good:#7db4ff;
+  --brand:#0b1630; --brand-ink:#ffffff; --action:#8bbaff; --cta:#1a6bf0; --route:#5aa2ff; --good:#7db4ff;
    --map1:#1b2130; --map2:#16314c; --road:#39425a; --park:#1d3b2e; --blk:#202739; --bld:#2a3248; --casing:#141a27; --art:#4b4a3e; --artc:#2c2b22; --hwy:#9a7428; --hwyc:#4d3a12; --tree:#2b5440; --hdr:#142038; --icon:#7fb0ff; --lbl:#a9b3ca; --rail:#4a5268; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#0a1220; --surface:#142038; --ink:#eaf0fb; --muted:#9fb0cc; --line:#263654;
-  --brand:#0b1630; --brand-ink:#ffffff; --route:#5aa2ff; --good:#7db4ff;
+  --brand:#0b1630; --brand-ink:#ffffff; --action:#8bbaff; --cta:#1a6bf0; --route:#5aa2ff; --good:#7db4ff;
    --map1:#1b2130; --map2:#16314c; --road:#39425a; --park:#1d3b2e; --blk:#202739; --bld:#2a3248; --casing:#141a27; --art:#4b4a3e; --artc:#2c2b22; --hwy:#9a7428; --hwyc:#4d3a12; --tree:#2b5440; --hdr:#142038; --icon:#7fb0ff; --lbl:#a9b3ca; --rail:#4a5268; color-scheme:dark}
 *{box-sizing:border-box}
 body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15px;
@@ -751,7 +751,7 @@ p{margin:0}
 .row{display:flex;align-items:center;gap:12px}
 .grow{flex:1;min-width:0}
 .btn{font:600 15px var(--body);border:0;border-radius:12px;padding:14px;cursor:pointer;width:100%}
-.btn.main{background:var(--action);color:var(--action-ink)}
+.btn.main{background:var(--cta);color:#fff}
 .btn.dark{background:var(--brand);color:var(--brand-ink)}
 .btn.ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
 .btn:focus-visible,.place:focus-visible,.ride:focus-visible,.switch button:focus-visible,.star:focus-visible{outline:3px solid var(--route);outline-offset:2px}
