@@ -121,7 +121,7 @@ async function load(){
 function tabs(){
   const pend=D.drivers.filter(d=>d.status==='pending').length;
   const unpaid=D.bal.filter(b=>b.status!=='paid').length;
-  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['settings','Settings']];
+  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['check','Price check'],['settings','Settings']];
   $('tabs').innerHTML=T.map(([k,l])=>'<button class="tab'+(k===TAB?' on':'')+'" data-t="'+k+'">'+esc(l)+'</button>').join('');
   $('tabs').querySelectorAll('.tab').forEach(b=>b.onclick=()=>{TAB=b.dataset.t;render();});
 }
@@ -132,6 +132,7 @@ function render(){
   else if(TAB==='trips'){v.innerHTML=tripsShell();bindTrips();drawTrips();}
   else if(TAB==='drivers'){v.innerHTML=drvHtml();bindDrv();}
   else if(TAB==='payouts'){v.innerHTML=payHtml();bindPay();}
+  else if(TAB==='check'){v.innerHTML=pcHtml();bindPc();}
   else {v.innerHTML=setHtml();bindSet();}
 }
 function ovHtml(){
@@ -219,6 +220,94 @@ function bindPay(){
   });
 }
 
+
+/* ---------- price check: compare Rydino with Uber and Lyft quotes you collect (saved only in this browser) ---------- */
+const PCK='rydino_admin_pricecheck';
+let PC={rows:[],margin:10,draft:{}};
+try{const x=JSON.parse(localStorage.getItem(PCK)||'null');if(x){PC.rows=x.rows||[];PC.margin=x.margin!=null?x.margin:10;}}catch(e){}
+function pcSave(){try{localStorage.setItem(PCK,JSON.stringify({rows:PC.rows,margin:PC.margin}));}catch(e){}}
+const MULT={'Rydino Go':1,'Rydino Comfort':1.3,'Rydino XL':1.7};
+const hav=(a,b)=>{const t=Math.PI/180,x=Math.sin((b.lat-a.lat)*t/2)**2+Math.cos(a.lat*t)*Math.cos(b.lat*t)*Math.sin((b.lng-a.lng)*t/2)**2;return 3958.8*2*Math.asin(Math.sqrt(x));};
+const appMins=mi=>Math.max(4,Math.round(mi*2.7+3));   // the same time estimate the app and the database use
+function pcFare(c,mi,mult,air,rate){const r=Object.assign({},c,rate||{});
+  const trip=Math.round(Math.max(r.minTrip,(r.base+r.perMile*mi+r.perMin*appMins(mi))*mult)*100)/100;return Math.round((trip+(air?r.airportFee:0))*100)/100;}
+async function pcGeo(q){const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q='+encodeURIComponent(q),{headers:{Accept:'application/json'}});
+  if(!r.ok)throw new Error('address lookup failed');const j=await r.json();return j[0]?{lat:+j[0].lat,lng:+j[0].lon,name:String(j[0].display_name||q)}:null;}
+async function pcRoute(a,b){const r=await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=false`);
+  if(!r.ok)throw new Error('route lookup failed');const j=await r.json(),rt=j.routes&&j.routes[0];return rt?{mi:rt.distance/1609.34,min:rt.duration/60}:null;}
+function pcAirport(pt,txt){return /airport|\biah\b|hobby|bush|terminal/i.test(txt||'')||(pt&&(hav(pt,{lat:29.6454,lng:-95.2789})<2.5||hav(pt,{lat:29.9844,lng:-95.3414})<2.5));}
+function pcHtml(){
+  const c=D.cfg;if(!c)return '<div class="card"><b>Settings are not set up yet.</b><div class="mut">Run rydino_config.sql in Supabase, then press Refresh.</div></div>';
+  const d=PC.draft;
+  const inp=(id,l,ph,ex)=>'<div class="fld"><label for="'+id+'">'+l+'</label><input id="'+id+'" '+(ex||'')+' placeholder="'+esc(ph||'')+'" value="'+esc(d[id]!=null?d[id]:'')+'"></div>';
+  return '<div class="card"><h3>Add a trip to compare</h3><div class="mut">Check the price for the same trip in the Uber and Lyft apps, then type their prices here.</div>'
+   +inp('pc_from','From','Address or place')+inp('pc_to','To','Address or place')
+   +'<div style="margin-top:10px"><button class="btn ghost sm" id="pc_look">Look up miles and drive time</button> <span class="mut" id="pc_msg"></span></div>'
+   +'<div class="grid">'+inp('pc_mi','Miles','e.g. 50','type="number" min="0" step="0.1" inputmode="decimal"')+inp('pc_min','Real drive time (min)','optional','type="number" min="0" step="1" inputmode="numeric"')
+   +inp('pc_uber','Uber price ($)','','type="number" min="0" step="0.01" inputmode="decimal"')+inp('pc_lyft','Lyft price ($)','','type="number" min="0" step="0.01" inputmode="decimal"')
+   +inp('pc_when','When did you check?','e.g. Tue 5pm')
+   +'<div class="fld"><label for="pc_type">Ride type</label><select id="pc_type">'+Object.keys(MULT).map(k=>'<option'+((d.pc_type||'Rydino Go')===k?' selected':'')+'>'+k+'</option>').join('')+'</select><small>Compare with UberX / Lyft standard for Go</small></div></div>'
+   +'<label class="sw" style="margin-top:12px"><input type="checkbox" id="pc_air"'+(d.pc_air?' checked':'')+'> Airport trip (adds the airport fee)</label>'
+   +'<div class="err" id="pc_err"></div><button class="btn" id="pc_add" style="margin-top:8px">Add to the list</button></div>'
+   +'<div id="pc_out"></div>';
+}
+function pcOut(){
+  const c=D.cfg,m=PC.margin/100;
+  if(!PC.rows.length)return '<div class="card"><div class="empty">No trips yet. Add the first one above.</div></div>';
+  let worst=0,maxPm=Infinity,over=0;
+  const rows=PC.rows.map((r,i)=>{
+    const f=pcFare(c,r.mi,MULT[r.type]||1,r.air),comps=[r.uber,r.lyft].filter(x=>x>0),low=Math.min(...comps);
+    const diff=(f/low-1)*100,target=low*(1-m);
+    if(f>target)worst=Math.max(worst,1-target/f);
+    if(f>low)over++;
+    const mult=MULT[r.type]||1,pm=((target-(r.air?c.airportFee:0))/mult-c.base-c.perMin*appMins(r.mi))/r.mi;maxPm=Math.min(maxPm,pm);
+    const am=appMins(r.mi),slow=r.min&&am>r.min*1.25;
+    return '<div class="row"><div class="l"><b>'+esc(r.from)+' → '+esc(r.to)+'</b>'
+      +'<div class="mut">'+esc(r.mi.toFixed(1))+' mi'+(r.min?' · drive about '+esc(Math.round(r.min))+' min':'')+' · '+esc(r.type)+(r.air?' · airport':'')+(r.when?' · '+esc(r.when):'')+'</div>'
+      +'<div class="mut">Uber '+(r.uber>0?money(r.uber):'—')+' · Lyft '+(r.lyft>0?money(r.lyft):'—')+'</div>'
+      +(slow?'<div class="mut" style="color:var(--warn)">The app assumes '+am+' min of driving, but the real drive is about '+Math.round(r.min)+' min. Long trips are priced high because of this.</div>':'')+'</div>'
+      +'<div class="r"><b>'+money(f)+'</b><div><span class="pill '+(f<=target?'paid':(f<=low?'pending':'cancelled'))+'">'+(diff<=0?Math.abs(diff).toFixed(0)+'% under':diff.toFixed(0)+'% over')+'</span></div>'
+      +'<button class="btn ghost sm" data-del="'+i+'" style="margin-top:6px">Remove</button></div></div>';}).join('');
+  const sum='<div class="card"><h3>Summary</h3><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0">Stay at least <input id="pc_margin" type="number" min="0" max="60" step="1" value="'+esc(PC.margin)+'" style="width:76px"> % below the cheapest competitor</div>'
+    +'<div class="mut">'+over+' of '+PC.rows.length+' trips are more expensive than a competitor right now.</div>'
+    +(worst>0?'<div class="row"><div class="l"><b>To hit your target on every trip</b><div class="mut">Your fares would need to come down by up to '+Math.ceil(worst*100)+'%, or per-mile would need to be no more than '+(maxPm>0?money(maxPm):'$0 (change the other rates)')+' (it is '+money(c.perMile)+' now).</div></div></div>'
+      :'<div class="row"><div class="l ok"><b>Every trip meets your target.</b></div></div>')
+    +'<div class="mut">The app estimates miles as a straight line plus 25%, so the real price a rider sees can differ slightly from these road-mile numbers.</div>'
+    +'<div style="margin-top:10px"><button class="btn ghost sm" id="pc_csv">Download CSV</button></div></div>';
+  return sum+'<div class="card"><h3>Trips</h3>'+rows+'</div>';
+}
+function bindPc(){
+  if(!D.cfg)return;
+  const g=id=>$(id),draw=()=>{$('pc_out').innerHTML=pcOut();
+    const mg=$('pc_margin');if(mg)mg.onchange=()=>{const v=parseFloat(mg.value);PC.margin=isFinite(v)?Math.max(0,Math.min(60,v)):10;pcSave();draw();};
+    $('pc_out').querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{PC.rows.splice(+b.dataset.del,1);pcSave();draw();});
+    const cv=$('pc_csv');if(cv)cv.onclick=()=>{const hd=['From','To','Miles','Drive min','Type','Airport','When','Uber','Lyft','Rydino now'];
+      const q=x=>{x=String(x==null?'':x);if(/^[=+\-@]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};
+      const csv=[hd].concat(PC.rows.map(r=>[r.from,r.to,r.mi,r.min||'',r.type,r.air?'yes':'no',r.when||'',r.uber||'',r.lyft||'',pcFare(D.cfg,r.mi,MULT[r.type]||1,r.air)])).map(a=>a.map(q).join(',')).join('\n');
+      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='rydino-price-check.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};};
+  const ids=['pc_from','pc_to','pc_mi','pc_min','pc_uber','pc_lyft','pc_when','pc_type'];
+  ids.forEach(id=>{$(id).oninput=$(id).onchange=()=>{PC.draft[id]=$(id).value;};});
+  $('pc_air').onchange=()=>{PC.draft.pc_air=$('pc_air').checked;};
+  $('pc_look').onclick=async()=>{
+    const f=$('pc_from').value.trim(),t=$('pc_to').value.trim(),msg=$('pc_msg');
+    if(!f||!t){msg.textContent='Type both addresses first.';return;}
+    msg.textContent='Looking up…';$('pc_look').disabled=true;
+    try{const a=await pcGeo(f),b=await pcGeo(t);
+      if(!a||!b){msg.textContent=(!a?'Could not find the From address. ':'')+(!b?'Could not find the To address. ':'')+'Add the city and state.';}
+      else{const r=await pcRoute(a,b);if(!r){msg.textContent='No driving route found.';}
+        else{$('pc_mi').value=PC.draft.pc_mi=r.mi.toFixed(1);$('pc_min').value=PC.draft.pc_min=String(Math.round(r.min));
+          const air=pcAirport(b,t);$('pc_air').checked=PC.draft.pc_air=air;msg.textContent=r.mi.toFixed(1)+' mi, about '+Math.round(r.min)+' min'+(air?' · airport detected':'');}}
+    }catch(e){msg.textContent='Lookup failed: '+e.message+'. You can type the miles yourself.';}
+    $('pc_look').disabled=false;};
+  $('pc_add').onclick=()=>{
+    const mi=parseFloat($('pc_mi').value),min=parseFloat($('pc_min').value),uber=parseFloat($('pc_uber').value),lyft=parseFloat($('pc_lyft').value);
+    const er=$('pc_err');er.textContent='';
+    if(!(mi>0)){er.textContent='Enter the miles (or use Look up).';return;}
+    if(!(uber>0)&&!(lyft>0)){er.textContent='Enter the Uber price, the Lyft price, or both.';return;}
+    PC.rows.unshift({from:$('pc_from').value.trim()||'Start',to:$('pc_to').value.trim()||'End',mi,min:min>0?min:0,type:$('pc_type').value,air:$('pc_air').checked,when:$('pc_when').value.trim(),uber:uber>0?uber:0,lyft:lyft>0?lyft:0});
+    pcSave();PC.draft={};render();};
+  draw();
+}
 /* ---------- settings ---------- */
 const FIELDS=[
  {g:'Rydino fees and driver pay',f:[
