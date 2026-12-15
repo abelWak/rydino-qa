@@ -710,6 +710,7 @@ body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15p
 .mk svg{width:19px;height:13px}
 .pin{width:24px;height:24px;margin:2px;background:var(--action);border:2px solid #fff;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 1px 4px rgba(0,0,0,.35);position:relative}
 .pin::after{content:"";position:absolute;inset:6px;border-radius:50%;background:#fff}
+.dot{width:18px;height:18px;margin:2px;border-radius:50%;background:var(--route);border:3px solid #fff;box-shadow:0 0 0 3px rgba(4,107,255,.3),0 1px 4px rgba(0,0,0,.4)}
 .leaflet-container{font:inherit}
 .leaflet-control-attribution{font-size:10px}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9) saturate(.8)}}
@@ -905,6 +906,125 @@ let PENDING=null, MAP=null;
 function havMi(a,b){const R=3958.8,t=Math.PI/180,dl=(b.lat-a.lat)*t,dg=(b.lng-a.lng)*t;
   const x=Math.sin(dl/2)**2+Math.cos(a.lat*t)*Math.cos(b.lat*t)*Math.sin(dg/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
 if(USE_OSM){PLACES.forEach(p=>{p.mi=Math.max(1.2,Math.round(havMi(PICKUP,p)*1.25*10)/10);});}
+/* ---------- real location (only in the deployed apps once connected to the cloud; the preview and offline demo keep the simulation) ---------- */
+const LIVE=()=>USE_OSM&&CLOUD.on;
+const inBox=(lat,lng)=>lat>=25&&lat<=37&&lng>=-107&&lng<=-93;
+function etaMin(mi){return Math.max(1,Math.round(mi*1.3/0.45));}   // about 20 mph door to door in town
+function navUrl(lat,lng){return 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination='+lat+','+lng;}
+function getFix(hi){return new Promise((ok,no)=>{if(!navigator.geolocation)return no({code:0});navigator.geolocation.getCurrentPosition(ok,no,{enableHighAccuracy:!!hi,timeout:15000,maximumAge:hi?5000:30000});});}
+async function reverseName(lat,lng){
+  try{const r=await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${lat}&lon=${lng}`,{headers:{'Accept':'application/json'}});
+    if(!r.ok)return null;const j=await r.json(),a=j.address||{};
+    const st=[a.house_number,a.road].filter(Boolean).join(' '),city=a.city||a.town||a.suburb||a.neighbourhood||'';
+    return st?(st+(city?', '+city:'')):(String(j.display_name||'').split(',').slice(0,2).join(',').trim()||null);}catch(e){return null;}
+}
+function reMiles(){PLACES.forEach(p=>{p.mi=Math.max(1.2,Math.round(havMi(PICKUP,p)*1.25*10)/10);});}
+const GEO={state:'idle',busy:false,at:0};   // rider location: idle, asking, ok, test, denied, outside, error
+function pickupHtml(){
+  if(!LIVE())return esc(PICKUP.name)+' (current location)';
+  const g=GEO.state,btn=(id,t)=>`<button class="btn ghost" id="${id}" style="width:auto;padding:6px 12px;margin:6px 6px 0 0">${t}</button>`;
+  if(g==='ok'||g==='test')return esc(PICKUP.name)+' <span class="muted">('+(g==='test'?'test location':'current location')+')</span><br>'+btn('relocate','Update my location');
+  if(g==='asking'||g==='idle')return '<span class="muted">Finding your location…</span>';
+  const why=g==='denied'?'Location is turned off for Rydino. Allow it in your browser settings, then try again.':g==='outside'?'You are outside the Houston area we cover.':'We could not find your location.';
+  return '<span class="muted">'+why+'</span><br>'+(g==='outside'?'':btn('relocate','Try again'))+btn('testloc','Use test location (QA only)');
+}
+function bindPickup(){const a=document.getElementById('relocate');if(a)a.onclick=()=>locateRider();const t=document.getElementById('testloc');if(t)t.onclick=useTestPickup;}
+function paintPickup(){const el=document.getElementById('pk');if(el){el.innerHTML=pickupHtml();bindPickup();}}
+function afterGeo(){
+  if(!(mode==='rider'&&ACCT.rider.in&&R.step==='home'))return;
+  const inp=document.getElementById('dest');
+  if(inp&&!inp.value)renderRider();else paintPickup();   // never redraw while the rider is typing
+}
+async function locateRider(silent){
+  if(!LIVE()||APP==='driver'||GEO.busy)return;GEO.busy=true;
+  if(!silent){GEO.state='asking';paintPickup();}
+  try{
+    const f=await getFix(true),lat=f.coords.latitude,lng=f.coords.longitude;
+    if(!inBox(lat,lng))GEO.state='outside';
+    else{Object.assign(PICKUP,{lat,lng,name:'Current location'});reMiles();GEO.state='ok';GEO.at=Date.now();
+      const nm=await reverseName(lat,lng);if(nm)PICKUP.name=nm;}
+  }catch(e){if(!silent||GEO.state!=='ok')GEO.state=(e&&e.code===1)?'denied':'error';}
+  GEO.busy=false;afterGeo();
+}
+function useTestPickup(){Object.assign(PICKUP,{name:'Midtown, Houston',lat:29.7430,lng:-95.3790});reMiles();GEO.state='test';GEO.at=Date.now();afterGeo();}
+let RLOC=null;   // where the rider's driver is right now
+function startRiderLoc(){
+  const id=R.cloud;
+  const poll=async()=>{try{
+    const rows=await api('POST','rpc/ride_driver_location',{p_id:id});
+    if(R.cloud!==id)return;
+    const x=rows&&rows[0];
+    if(x){RLOC={lat:+x.lat,lng:+x.lng,age:+x.age_seconds,at:Date.now()};if(MAP&&MAP.live&&MAP.setCar)MAP.setCar(RLOC.lat,RLOC.lng);}
+    riderLiveTick();
+  }catch(e){}};
+  poll();R.loc=setInterval(poll,3000);
+}
+function riderLiveTick(){
+  const stale=!RLOC||(RLOC.age+(Date.now()-RLOC.at)/1000)>90;
+  if(R.step==='pickup'){
+    const et=document.getElementById('etatxt');if(!et)return;
+    if(stale){et.textContent=RLOC?"Your driver's location is paused":"Waiting for your driver's location…";return;}
+    const mi=havMi(RLOC,PICKUP),m=(MAP&&MAP.info&&MAP.info.min!=null)?Math.max(1,Math.round(MAP.info.min)):etaMin(mi);
+    if(mi<0.12){et.textContent='Your driver has arrived';
+      if(!R.arrNote){R.arrNote=true;showToast('Your driver has arrived','Meet them at '+esc(PICKUP.name),()=>{});notifyNative('Your driver has arrived','Meet them at '+PICKUP.name);}}
+    else et.textContent='Arriving in '+m+' min';
+  }
+  if(R.step==='trip'&&R.dest){
+    const d=R.dest,tl=document.getElementById('tleft');if(!tl)return;
+    if(stale){tl.textContent="Waiting for your driver's location…";return;}
+    const total=Math.max(0.2,havMi(PICKUP,d)),rem=havMi(RLOC,d),k=Math.max(0,Math.min(1,1-rem/total));
+    const m=(MAP&&MAP.info&&MAP.info.min!=null)?Math.max(1,Math.round(MAP.info.min)):etaMin(rem);
+    const bar=document.getElementById('bar');if(bar)bar.style.width=(k*100)+'%';
+    const smi=document.getElementById('smi');if(smi)smi.textContent=(d.mi*k).toFixed(1);
+    const sf=document.getElementById('sfare');if(sf)sf.textContent=money(Math.max(PRICING.base,fare(d.mi*k,RIDES.find(r=>r.id===R.ride).mult,d.airport,0)*0.9));
+    tl.textContent=rem<0.1?'Arriving now':m+' min left';
+  }
+}
+/* driver: GPS while online, sent to the cloud every few seconds */
+const GPS={w:null,state:'idle',sentAt:0,lastAt:0,test:null,wake:null};
+async function wakeOn(){try{if('wakeLock' in navigator&&!GPS.wake){GPS.wake=await navigator.wakeLock.request('screen');GPS.wake.addEventListener('release',()=>{GPS.wake=null;});}}catch(e){}}
+function wakeOff(){try{if(GPS.wake){GPS.wake.release();GPS.wake=null;}}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(GPS.w!=null||GPS.test))wakeOn();});
+function paintGps(){
+  const el=document.getElementById('gpsn');if(!el)return;const g=GPS.state;
+  if(g==='ok')el.textContent='Location is on. Riders only see where you are during a trip. Keep this screen open while you drive.';
+  else if(g==='test')el.textContent='Using a test location (QA only).';
+  else if(g==='asking'||g==='idle')el.textContent='Finding your location…';
+  else{el.innerHTML=(g==='denied'?'Location is turned off for Rydino. Allow it in your browser settings to get ride requests.':g==='unsupported'?'This device cannot share its location.':'We could not get your location.')
+    +'<br><button class="btn ghost" id="gtest" style="width:auto;padding:6px 12px;margin-top:6px">Use test location (QA only)</button>';
+    const b=document.getElementById('gtest');if(b)b.onclick=useTestGps;}
+}
+function onPos(p){
+  if(p.coords.accuracy>2000)return;   // ignore very rough fixes
+  GPS.state='ok';GPS.lastAt=Date.now();Object.assign(DRV,{lat:p.coords.latitude,lng:p.coords.longitude,heading:p.coords.heading});gpsTick();paintGps();
+}
+function gpsTick(){
+  const now=Date.now();
+  if(CLOUD.on&&now-GPS.sentAt>4000){GPS.sentAt=now;
+    api('POST','rpc/update_driver_location',{p_lat:DRV.lat,p_lng:DRV.lng,p_heading:(DRV.heading!=null&&isFinite(DRV.heading))?DRV.heading:null}).catch(()=>{});}
+  if(mode==='driver'&&MAP&&MAP.live&&MAP.setCar&&GPS.lastAt)MAP.setCar(DRV.lat,DRV.lng);
+  if(MAP&&MAP.fromMk&&D.step==='online'){MAP.fromMk.setLatLng([DRV.lat,DRV.lng]);if(!MAP.centered){MAP.centered=true;MAP.map.setView([DRV.lat,DRV.lng],14);}}
+  if(D.liveUI)D.liveUI();
+}
+function startGps(){
+  if(!LIVE()||APP==='rider'||GPS.w!=null||GPS.test)return;
+  if(!navigator.geolocation){GPS.state='unsupported';paintGps();return;}
+  GPS.state='asking';paintGps();wakeOn();
+  GPS.w=navigator.geolocation.watchPosition(onPos,e=>{GPS.state=e.code===1?'denied':'error';paintGps();},{enableHighAccuracy:true,maximumAge:3000,timeout:25000});
+}
+function stopGps(){
+  const was=GPS.w!=null||GPS.test;
+  if(GPS.w!=null){try{navigator.geolocation.clearWatch(GPS.w);}catch(e){}GPS.w=null;}
+  if(GPS.test){clearInterval(GPS.test);GPS.test=null;}
+  wakeOff();GPS.state='idle';GPS.sentAt=0;GPS.lastAt=0;
+  if(was&&CLOUD.on)api('POST','rpc/clear_driver_location',{}).catch(()=>{});
+}
+function useTestGps(){
+  if(GPS.w!=null){try{navigator.geolocation.clearWatch(GPS.w);}catch(e){}GPS.w=null;}
+  Object.assign(DRV,{lat:29.7455,lng:-95.3925,heading:null});GPS.state='test';GPS.lastAt=Date.now();wakeOn();
+  GPS.test=setInterval(()=>{GPS.lastAt=Date.now();gpsTick();},4000);gpsTick();paintGps();
+}
+
 function pointAt(pts,k){
   if(pts.length<2)return pts[0];
   const seg=[];let tot=0;
@@ -922,7 +1042,38 @@ function carIcon(bg,fg,ring){
     html:`<div class="mk" style="background:${bg};border-color:${ring}"><svg viewBox="0 0 44 30" aria-hidden="true"><path d="${CAR_D}" fill="${fg}"/><circle cx="12" cy="19" r="2.4" fill="${bg}"/><circle cx="32" cy="19" r="2.4" fill="${bg}"/></svg></div>`});
 }
 function pinIcon(){return L.divIcon({className:'',iconSize:[28,36],iconAnchor:[14,34],html:'<div class="pin"></div>'});}
+function dotIcon(){return L.divIcon({className:'',iconSize:[24,24],iconAnchor:[12,12],html:'<div class="dot"></div>'});}
+function liveMap(c){PENDING={live:c};return '<div class="osm"></div>';}
+function liveInit(el,c){
+  if(MAP&&MAP.map){try{MAP.map.remove();}catch(e){}}
+  const map=L.map(el,{zoomControl:false,attributionControl:true,scrollWheelZoom:false,zoomSnap:0.25});
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+  const C=p=>[p.lat,p.lng],rc=getComputedStyle(document.documentElement).getPropertyValue('--route').trim()||'#046bff';
+  const ctl={map,live:true,car:null,info:null,pos:null,lastRoute:0,fitted:false,carRouted:false};MAP=ctl;
+  const pts=[];
+  if(c.pickup){L.marker(C(c.pickup),{icon:dotIcon(),keyboard:false}).addTo(map);pts.push(C(c.pickup));}
+  if(c.dest){L.marker(C(c.dest),{icon:pinIcon(),keyboard:false}).addTo(map);pts.push(C(c.dest));}
+  const casing=L.polyline([],{color:'#fff',weight:10,opacity:.9,lineCap:'round',lineJoin:'round'}).addTo(map);
+  const line=L.polyline([],{color:rc,weight:6,lineCap:'round',lineJoin:'round'}).addTo(map);
+  ctl.route=(a,b)=>{ctl.lastRoute=Date.now();
+    fetch(`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson`).then(r=>r.json()).then(j=>{
+      const rt=j&&j.routes&&j.routes[0];if(!rt||MAP!==ctl)return;
+      const g=rt.geometry.coordinates.map(x=>[x[1],x[0]]);casing.setLatLngs(g);line.setLatLngs(g);
+      ctl.info={mi:rt.distance/1609.34,min:rt.duration/60};if(c.onRoute)c.onRoute(ctl.info);}).catch(()=>{});};
+  const fit=()=>{const b=pts.slice();if(ctl.pos)b.push([ctl.pos.lat,ctl.pos.lng]);if(b.length>1)map.fitBounds(b,{padding:[48,48],maxZoom:16});else if(b.length)map.setView(b[0],15);};
+  ctl.setCar=(lat,lng)=>{
+    ctl.pos={lat,lng};
+    if(!ctl.car)ctl.car=L.marker([lat,lng],{icon:carIcon(rc,'#fff','#fff'),zIndexOffset:1000,keyboard:false}).addTo(map);else ctl.car.setLatLng([lat,lng]);
+    if(!c.fixedRoute&&c.target&&(!ctl.carRouted||Date.now()-ctl.lastRoute>12000)){ctl.carRouted=true;ctl.route({lat,lng},c.target);}
+    if(!ctl.fitted){ctl.fitted=true;fit();}else if(!map.getBounds().pad(-0.15).contains([lat,lng]))map.panTo([lat,lng]);
+  };
+  if(c.car)ctl.setCar(c.car.lat,c.car.lng);
+  if((c.fixedRoute||!c.car)&&c.routeFrom&&c.target)ctl.route(c.routeFrom,c.target);
+  if(!ctl.fitted)fit();
+  setTimeout(()=>{if(MAP===ctl){map.invalidateSize();fit();}},60);
+}
 function osmInit(el,o){
+  if(o.live)return liveInit(el,o.live);
   if(MAP&&MAP.map){try{MAP.map.remove();}catch(e){}}
   const map=L.map(el,{zoomControl:false,attributionControl:true,scrollWheelZoom:false,zoomSnap:0.25});
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
@@ -943,7 +1094,7 @@ function osmInit(el,o){
         ctl.pts=g.map(c=>[c[1],c[0]]);casing.setLatLngs(ctl.pts);line.setLatLngs(ctl.pts);
       }).catch(()=>{});
   }
-  if(o.from){L.marker(C(o.from),{icon:carIcon('#fff','#14264d',route),keyboard:false}).addTo(map);bounds.push(C(o.from));}
+  if(o.from){ctl.fromMk=L.marker(C(o.from),{icon:carIcon('#fff','#14264d',route),keyboard:false}).addTo(map);bounds.push(C(o.from));}
   if(o.to){L.marker(C(o.to),{icon:pinIcon(),keyboard:false}).addTo(map);bounds.push(C(o.to));}
   if(o.carAt){ctl.car=L.marker(C(o.carAt),{icon:carIcon(route,'#fff','#fff'),zIndexOffset:1000,keyboard:false}).addTo(map);bounds.push(C(o.carAt));}
   if(bounds.length>1)map.fitBounds(bounds,{padding:[44,44],maxZoom:16});
@@ -1052,7 +1203,7 @@ const LOGO_D='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALkAAAAjCAYAAADIUKt5
 const CAR_D='M5 18l4-9a3 3 0 0 1 3-2h20a3 3 0 0 1 3 2l4 9v7h-5v-3H10v3H5zM12 10l-2.5 6h25L33 10z';
 const CARICON=`<svg class="cardot" viewBox="0 0 44 30" aria-hidden="true"><path d="${CAR_D}" fill="currentColor"/><circle cx="12" cy="19" r="2" fill="var(--surface)"/><circle cx="32" cy="19" r="2" fill="var(--surface)"/></svg>`;
 function header(sub){if((sub==='Rider'||sub==='Driver')&&ACCT[mode]&&ACCT[mode].in&&ACCT[mode].name)sub=esc(ACCT[mode].name.trim().split(/\s+/)[0]);return `<div class="bar"><span class="logo"><img class="lg-l" src="${LOGO}" alt="Rydino" width="107" height="20"><img class="lg-d" src="${LOGO_D}" alt="" width="107" height="20" aria-hidden="true"></span><span class="tag">${sub}</span></div>`;}
-function clearTimer(o){if(o.timer){clearInterval(o.timer);clearTimeout(o.timer);o.timer=null;}if(o.poll){clearInterval(o.poll);o.poll=null;}}
+function clearTimer(o){if(o.timer){clearInterval(o.timer);clearTimeout(o.timer);o.timer=null;}if(o.poll){clearInterval(o.poll);o.poll=null;}if(o.loc){clearInterval(o.loc);o.loc=null;}}
 
 function render(){ if(!ACCT[mode].in){renderAuth();return;} mode==='rider'?renderRider():renderDriver(); bindNav(); }
 
@@ -1185,7 +1336,9 @@ function cloudProfilesSoon(){if(!CLOUD.on)return;clearTimeout(_pt);_pt=setTimeou
 function destFromRow(r){const p=PLACES.find(x=>x.name===r.dest_name);if(p)return Object.assign({},p);
   return {name:r.dest_name,lat:r.dest_lat,lng:r.dest_lng,x:189.5,y:119.5,mi:+r.miles,airport:+r.airport_fee>0};}
 function reqFromRow(r){const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0,snapOf(r));
-  return {id:r.id,dest:destFromRow(r),pickup:r.pickup_name||'Midtown, Houston',toPickup:1.4,rc,pay:Math.round(rc.take*100)/100,riderName:r.rider_name||'Rider'};}
+  const pl=(r.pickup_lat!=null&&r.pickup_lng!=null)?{lat:+r.pickup_lat,lng:+r.pickup_lng}:null;
+  const toPickup=(pl&&GPS.lastAt)?Math.max(0.1,Math.round(havMi(DRV,pl)*1.25*10)/10):1.4;
+  return {id:r.id,dest:destFromRow(r),pickup:r.pickup_name||'Midtown, Houston',pickupLat:pl&&pl.lat,pickupLng:pl&&pl.lng,toPickup,rc,pay:Math.round(rc.take*100)/100,riderName:r.rider_name||'Rider'};}
 const TOLLS_ON=false;   // switch to true once the Google toll lookup is set up in Supabase
 const TOLL_CACHE={};
 async function tollFor(d){
@@ -1259,6 +1412,7 @@ async function checkCode(phone,code,vtype,role){
   cloudProfilesSoon();try{await pullHistory();}catch(e){}
 }
 async function signOutAll(){
+  stopGps();
   if(CLOUD.on&&CLOUD.phone){
     try{await authFetch('POST','logout',null,true);}catch(e){}
     try{localStorage.removeItem(SES_KEY);}catch(e){}
@@ -1340,6 +1494,7 @@ async function cloudInit(){
     if(!ACCT[mode].in&&A[mode].step==='phone'&&!A[mode].phone)render();
     await pullConfig();
     await pullHistory();
+    if(mode==='rider'&&ACCT.rider.in&&R.step==='home')render();
     setInterval(checkTips,6000);
     setInterval(pullConfig,45000);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)pullConfig();});
@@ -1556,7 +1711,7 @@ function renderDriverTabs(){
       <button class="btn ghost danger" id="out">Sign out</button>
     </div></div>`+navBar('driver','account');
     document.getElementById('acn').onchange=e=>{const v=e.target.value.trim();if(v){ac.name=v;saveStore();}renderDriver();};
-    document.getElementById('out').onclick=()=>{if(CLOUD.phone)signOutAll();else{ac.in=false;D.step='offline';clearTimer(D);saveStore();render();}};
+    document.getElementById('out').onclick=()=>{if(CLOUD.phone)signOutAll();else{ac.in=false;D.step='offline';clearTimer(D);stopGps();saveStore();render();}};
   }
 }
 
@@ -1569,7 +1724,7 @@ function renderRider(){
       <div class="map">${mapSVG({from:PICKUP})}</div>
       <div class="sheet">
         <h2>Where to?</h2>
-        <div class="field">${CARICON}<div class="grow"><div class="muted">Pickup</div><div>${PICKUP.name} (current location)</div></div></div>
+        <div class="field">${CARICON}<div class="grow"><div class="muted">Pickup</div><div id="pk">${pickupHtml()}</div></div></div>
         <label class="field" for="dest"><span class="sq"></span><span class="grow"><span class="muted" style="display:block">Destination</span><input id="dest" type="text" placeholder="Enter an address or place" autocomplete="off" enterkeyhint="go" aria-label="Destination address"></span><button type="button" id="clr" class="clr" aria-label="Clear" hidden>×</button></label>
         <h3 id="sugh">Popular destinations</h3>
         <div class="places" id="sug" role="listbox" aria-label="Suggested destinations"></div>
@@ -1585,6 +1740,7 @@ function renderRider(){
     }
     async function choose(p){
       if(!p)return;
+      if(LIVE()&&!['ok','test'].includes(GEO.state)){sugh.textContent='Turn on your location first, so your driver can find you.';return;}
       if(p.custom&&USE_OSM){
         sugh.textContent='Looking up that address…';
         try{const d=await geocode(p.name);
@@ -1594,6 +1750,8 @@ function renderRider(){
         return;
       }
       R.dest=Object.assign({},p);R.step='options';render();}
+    bindPickup();
+    if(LIVE()&&(GEO.state==='idle'||(GEO.state==='ok'&&Date.now()-GEO.at>120000)))locateRider(GEO.state==='ok');
     inp.oninput=showSug;
     inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();choose(cur[0]);}};
     clr.onclick=()=>{inp.value='';showSug();inp.focus();};
@@ -1630,7 +1788,7 @@ function renderRider(){
       <div class="sheet center"><div class="spin" aria-hidden="true"></div><h2>Finding your driver</h2><p class="muted" id="smsg">Contacting drivers near ${PICKUP.name}</p>
       <button class="btn dark" id="demo" style="display:none">Use a demo driver instead</button>
       <button class="btn ghost" id="cancel">Cancel request</button></div></div>`;
-    clearTimer(R);R.req=null;
+    clearTimer(R);R.req=null;RLOC=null;R.arrNote=false;
     const goDemo=()=>{clearTimer(R);R.req=null;R.cloud=null;R.step='pickup';R.eta=4;render();};
     document.getElementById('cancel').onclick=()=>{clearTimer(R);R.req=null;if(R.cloud){cloudCancel(R.cloud);R.cloud=null;}R.step='options';render();};
     document.getElementById('demo').onclick=()=>{if(R.cloud)cloudCancel(R.cloud);goDemo();};
@@ -1652,9 +1810,9 @@ function renderRider(){
   if(s==='pickup'){
     const dr=R.driver;
     phone.innerHTML=header('Driver on the way')+`<div class="screen">
-      <div class="map" id="mapbox">${mapSVG({from:PICKUP,to:R.dest,showRoute:false,carAt:{x:189.5,y:169.5,lat:PICKUP.lat+0.0085,lng:PICKUP.lng+0.011}})}</div>
+      <div class="map" id="mapbox">${(R.cloud&&LIVE())?liveMap({pickup:PICKUP,target:PICKUP,car:RLOC?{lat:RLOC.lat,lng:RLOC.lng}:null,onRoute:()=>riderLiveTick()}):mapSVG({from:PICKUP,to:R.dest,showRoute:false,carAt:{x:189.5,y:169.5,lat:PICKUP.lat+0.0085,lng:PICKUP.lng+0.011}})}</div>
       <div class="sheet">
-        <div class="row"><h2 class="grow" id="etatxt">Arriving in ${R.eta} min</h2><span class="pill">Confirmed</span></div>
+        <div class="row"><h2 class="grow" id="etatxt">${(R.cloud&&LIVE())?"Your driver is on the way":"Arriving in "+R.eta+" min"}</h2><span class="pill">Confirmed</span></div>
         <div class="row"><div class="avatar">${initials(dr.name)}</div><div class="grow"><b>${esc(dr.name)}</b> · ★ ${dr.rating}<p class="muted">${dr.car}</p></div><span class="plate">${dr.plate}</span></div>
         <div class="field"><span class="sq"></span><div class="grow"><div class="muted">Going to</div>${R.dest.name}</div></div>
         <div class="row"><button class="btn ghost" id="cancel">Cancel ride</button>${R.cloud?'':'<button class="btn dark" id="start">Demo: driver arrived</button>'}</div>
@@ -1662,8 +1820,9 @@ function renderRider(){
     document.getElementById('cancel').onclick=()=>{clearTimer(R);if(R.cloud)cloudCancel(R.cloud);addCancelled();R.cloud=null;R.step='home';render();};
     const stb=document.getElementById('start');if(stb)stb.onclick=()=>{R.step='trip';render();};
     clearTimer(R);
+    if(R.cloud&&LIVE())startRiderLoc();
     const mv=carMover('approach');let t=0;
-    R.timer=setInterval(()=>{t+=1;const k=Math.min(1,t/20);
+    if(!(R.cloud&&LIVE()))R.timer=setInterval(()=>{t+=1;const k=Math.min(1,t/20);
       mv(k);
       const e=Math.max(1,Math.ceil(4*(1-k)));const et=document.getElementById('etatxt');if(et)et.textContent=k>=1?'Your driver has arrived':`Arriving in ${e} min`;
       if(k>=1){clearInterval(R.timer);R.timer=null;}},200);
@@ -1674,7 +1833,7 @@ function renderRider(){
   if(s==='trip'){
     const d=R.dest;
     phone.innerHTML=header('On trip')+`<div class="screen">
-      <div class="map">${mapSVG({from:PICKUP,to:d,showRoute:true,carAt:PICKUP})}</div>
+      <div class="map">${(R.cloud&&LIVE())?liveMap({pickup:PICKUP,dest:d,target:d,routeFrom:PICKUP,car:RLOC?{lat:RLOC.lat,lng:RLOC.lng}:null,onRoute:()=>riderLiveTick()}):mapSVG({from:PICKUP,to:d,showRoute:true,carAt:PICKUP})}</div>
       <div class="sheet">
         <div class="row"><h2 class="grow" id="tleft">${mins(d.mi)} min left</h2><span class="pill">Trip started</span></div>
         <div class="prog" aria-hidden="true"><div id="bar"></div></div>
@@ -1690,7 +1849,7 @@ function renderRider(){
       document.getElementById('sfare').textContent=money(Math.max(PRICING.base,fare(d.mi*k,RIDES.find(r=>r.id===R.ride).mult,d.airport,0)*0.9));
       document.getElementById('tleft').textContent=k>=1?'You have arrived':Math.max(1,Math.ceil(mins(d.mi)*(1-k)))+' min left';
       if(k>=1){clearInterval(R.timer);R.timer=null;if(!R.cloud)setTimeout(()=>{if(R.step==='trip'){R.step='done';render();}},700);}};
-    R.timer=setInterval(tick,120);
+    if(R.cloud&&LIVE())startRiderLoc();else R.timer=setInterval(tick,120);
     if(R.cloud)R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status`))[0];
       if(x&&x.status==='completed'){clearTimer(R);R.step='done';render();}}catch(e){}},2000);
     const skb=document.getElementById('skip');if(skb)skb.onclick=()=>{clearTimer(R);R.step='done';render();};
@@ -1758,6 +1917,8 @@ function renderRider(){
 function renderDriver(){
   const s=D.step;
   if(s==='online')D.on=true;if(s==='offline')D.on=false;
+  D.liveUI=null;
+  if(LIVE()&&mode==='driver'){if(['online','request','toPickup','trip','rcancel','done'].includes(s))startGps();else if(s==='offline')stopGps();}
   if(['dhistory','ddetail','daccount'].includes(s)){renderDriverTabs();bindNav();return;}
   const todays=D.trips.filter(t=>isToday(t.ts)),total=todays.reduce((a,t)=>a+takeOf(t),0);
   const earn=`<div class="stats"><div class="stat"><b>${money(total)}</b><span>today</span></div><div class="stat"><b>${todays.length}</b><span>trips</span></div><div class="stat"><b>4.9</b><span>rating</span></div></div>`;
@@ -1768,12 +1929,14 @@ function renderDriver(){
       <div class="sheet">
         <div class="toggle"><div><h2>${on?'You are online':'You are offline'}</h2><p class="muted">${on?(CLOUD.on?'Waiting for ride requests from riders':'Looking for ride requests nearby'):'Go online to get ride requests'}</p></div>
           <button class="sw" id="sw" role="switch" aria-checked="${on}" aria-label="Go online"></button></div>
+        ${on&&LIVE()?'<p class="muted" id="gpsn" role="status"></p>':''}
         ${on&&CLOUD.on?'<button class="btn ghost" id="demoreq">Send me a demo request</button>':''}
         ${earn}
         <h3>Today's trips</h3>
         <div>${todays.length?todays.map(t=>`<div class="hist"><span>${fmtWhen(t.ts)}</span><span>${money(takeOf(t))}</span></div>`).join(''):'<p class="muted">No trips yet today.</p>'}</div>
       </div></div>${navBar('driver','home')}`;
-    document.getElementById('sw').onclick=()=>{clearTimer(D);D.step=on?'offline':'online';render();};
+    paintGps();
+    document.getElementById('sw').onclick=()=>{clearTimer(D);if(!on)askNotifyOnce();D.step=on?'offline':'online';render();};
     const demoReq=()=>{const p=PLACES[Math.floor(Math.random()*PLACES.length)];D.req={dest:p,pickup:'Montrose, Houston',toPickup:1.4+Math.round(Math.random()*20)/10,rc:driverReceipt(breakdown(p.mi,1,p.airport).total),pay:0,riderName:'Amira K.'};D.req.pay=Math.round(D.req.rc.take*100)/100;D.step='request';render();};
     const dq=document.getElementById('demoreq');if(dq)dq.onclick=()=>{clearTimer(D);demoReq();};
     if(on&&!CLOUD.on)D.timer=setTimeout(demoReq,2500);
@@ -1788,7 +1951,7 @@ function renderDriver(){
   if(s==='request'){
     const q=D.req;let left=15;
     phone.innerHTML=header('New request')+`<div class="screen">
-      <div class="map">${mapSVG({from:DRV,to:q.dest,showRoute:true})}</div>
+      <div class="map">${(q.id&&LIVE()&&q.pickupLat!=null)?liveMap({pickup:{lat:q.pickupLat,lng:q.pickupLng},dest:q.dest,fixedRoute:true,routeFrom:{lat:q.pickupLat,lng:q.pickupLng},target:q.dest,car:GPS.lastAt?{lat:DRV.lat,lng:DRV.lng}:null}):mapSVG({from:DRV,to:q.dest,showRoute:true})}</div>
       <div class="sheet">
         <div class="row"><h2 class="grow">New ride request</h2><span class="pill warn" id="cd">15 s</span></div>
         <div class="big">${money(q.pay)}</div>
@@ -1801,39 +1964,75 @@ function renderDriver(){
     document.getElementById('yes').onclick=async()=>{clearTimer(D);
       if(q.id&&CLOUD.on){
         try{await api('POST','rpc/accept_ride',{p_id:q.id});D.cloud=q.id;}
-        catch(e){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();return;}
+        catch(e){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();showToast('This request is gone','The rider cancelled it, or another driver took it.',()=>{});return;}
       }
       D.step='toPickup';render();};
+    if(q.id&&CLOUD.on)D.poll=setInterval(async()=>{try{
+      const rows=await api('GET',`driver_open_requests?id=eq.${q.id}&select=id`);
+      if(D.step==='request'&&D.req===q&&rows&&!rows.length){clearTimer(D);D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();
+        showToast('This request is gone','The rider cancelled it, or another driver took it.',()=>{});notifyNative('Request cancelled','The rider cancelled it, or another driver took it.');}
+    }catch(e){}},2000);
     D.timer=setInterval(()=>{left--;const c=document.getElementById('cd');if(c)c.textContent=left+' s';if(left<=0){clearTimer(D);if(q.id){D.skip=D.skip||[];D.skip.push(q.id);}D.step='online';render();}},1000);
   }
+  if(s==='rcancel'){
+    const nm=(D.cmsg&&D.cmsg.rider)||'The rider';
+    phone.innerHTML=header('Trip cancelled')+`<div class="screen"><div class="sheet center" style="flex:1;justify-content:center">
+      <div style="font-size:44px;line-height:1" aria-hidden="true">✕</div>
+      <h2>Trip cancelled</h2>
+      <p class="muted">${esc(nm)} cancelled this ride before pickup. Nothing more to do here. You can take the next request.</p>
+      <button class="btn main" id="ok">Back online</button></div></div>`;
+    document.getElementById('ok').onclick=()=>{D.step='online';render();};
+  }
   if(s==='toPickup'){
-    const q=D.req;
+    const q=D.req,live=!!(D.cloud&&LIVE()&&q.pickupLat!=null);
     phone.innerHTML=header('Driver')+`<div class="screen">
-      <div class="map">${mapSVG({from:DRV,to:q.dest,showRoute:false,carAt:DRV})}</div>
+      <div class="map">${live?liveMap({pickup:{lat:q.pickupLat,lng:q.pickupLng},target:{lat:q.pickupLat,lng:q.pickupLng},routeFrom:DRV,car:GPS.lastAt?{lat:DRV.lat,lng:DRV.lng}:null,onRoute:()=>{if(D.liveUI)D.liveUI();}}):mapSVG({from:DRV,to:q.dest,showRoute:false,carAt:DRV})}</div>
       <div class="sheet">
         <h2>Head to the rider</h2>
         <div class="row"><div class="avatar">${initials(q.riderName||'Amira K.')}</div><div class="grow"><b>${esc(q.riderName||'Amira K.')}</b> · ★ 4.8<p class="muted">${q.pickup} · ${q.toPickup} mi</p></div></div>
+        ${live?`<p class="muted" id="dnav"></p><a class="btn ghost" target="_blank" rel="noopener" style="text-decoration:none;text-align:center;display:block" href="${navUrl(q.pickupLat,q.pickupLng)}">Open navigation</a>`:''}
         <button class="btn main" id="go">Start trip</button>
         <button class="btn ghost" id="cx">Cancel pickup</button>
       </div></div>`;
-    document.getElementById('go').onclick=()=>{if(D.cloud)cloudRpc('start_ride',D.cloud);D.step='trip';render();};
+    if(live){const pl={lat:q.pickupLat,lng:q.pickupLng};
+      D.liveUI=()=>{const el=document.getElementById('dnav');if(!el)return;
+        if(!GPS.lastAt){el.textContent='Waiting for your GPS…';return;}
+        const mi=havMi(DRV,pl),rm=(MAP&&MAP.info&&MAP.info.mi!=null)?MAP.info.mi:mi*1.25,m=(MAP&&MAP.info&&MAP.info.min!=null)?Math.max(1,Math.round(MAP.info.min)):etaMin(mi);
+        el.textContent=mi<0.1?'You are at the pickup':rm.toFixed(1)+' mi · about '+m+' min to the pickup';};
+      D.liveUI();}
+    document.getElementById('go').onclick=()=>{
+      if(live&&GPS.lastAt&&Date.now()-GPS.lastAt<30000){const mi=havMi(DRV,{lat:q.pickupLat,lng:q.pickupLng});if(mi>0.5&&!confirm('You are '+mi.toFixed(1)+' mi from the pickup. Start the trip anyway?'))return;}
+      if(D.cloud)cloudRpc('start_ride',D.cloud);q.startPos={lat:DRV.lat,lng:DRV.lng};D.step='trip';render();};
     document.getElementById('cx').onclick=()=>{if(D.cloud){cloudCancel(D.cloud);D.cloud=null;}D.step='online';render();};
     if(D.cloud)D.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${D.cloud}&select=status`))[0];
-      if(x&&x.status==='cancelled'){clearTimer(D);D.cloud=null;D.step='online';render();}}catch(e){}},2000);
+      if(x&&x.status==='cancelled'){const nm=(D.req&&D.req.riderName)||'The rider';clearTimer(D);D.cloud=null;D.cmsg={rider:nm};D.step='rcancel';render();
+        showToast('Trip cancelled',esc(nm)+' cancelled this ride.',()=>{});notifyNative('Trip cancelled',nm+' cancelled this ride.');}}catch(e){}},2000);
   }
   if(s==='trip'){
-    const q=D.req,from=DRV;
+    const q=D.req,from=DRV,live=!!(D.cloud&&LIVE());
     phone.innerHTML=header('Trip in progress')+`<div class="screen">
-      <div class="map">${mapSVG({from,to:q.dest,showRoute:true,carAt:from})}</div>
+      <div class="map">${live?liveMap({dest:q.dest,target:q.dest,routeFrom:DRV,car:GPS.lastAt?{lat:DRV.lat,lng:DRV.lng}:null,onRoute:()=>{if(D.liveUI)D.liveUI();}}):mapSVG({from,to:q.dest,showRoute:true,carAt:from})}</div>
       <div class="sheet">
         <h2 id="dt">Driving to ${q.dest.name}</h2>
         <div class="prog"><div id="dbar"></div></div>
+        ${live?`<p class="muted" id="dnav"></p><a class="btn ghost" target="_blank" rel="noopener" style="text-decoration:none;text-align:center;display:block" href="${navUrl(q.dest.lat,q.dest.lng)}">Open navigation</a>`:''}
         <button class="btn dark" id="end">Complete trip</button>
       </div></div>`;
     const mv=carMover('route');let t=0;
-    clearTimer(D);D.timer=setInterval(()=>{t++;const k=Math.min(1,t/80);mv(k);document.getElementById('dbar').style.width=(k*100)+'%';
+    clearTimer(D);
+    if(live){const st=q.startPos||{lat:DRV.lat,lng:DRV.lng};
+      D.liveUI=()=>{const el=document.getElementById('dnav');if(!el)return;
+        if(!GPS.lastAt){el.textContent='Waiting for your GPS…';return;}
+        const total=Math.max(0.2,havMi(st,q.dest)),rem=havMi(DRV,q.dest),k=Math.max(0,Math.min(1,1-rem/total));
+        const bar=document.getElementById('dbar');if(bar)bar.style.width=(k*100)+'%';
+        const rm=(MAP&&MAP.info&&MAP.info.mi!=null)?MAP.info.mi:rem*1.25,m=(MAP&&MAP.info&&MAP.info.min!=null)?Math.max(1,Math.round(MAP.info.min)):etaMin(rem);
+        el.textContent=rem<0.1?'You are at the drop-off':rm.toFixed(1)+' mi · about '+m+' min to the drop-off';};
+      D.liveUI();}
+    else D.timer=setInterval(()=>{t++;const k=Math.min(1,t/80);mv(k);document.getElementById('dbar').style.width=(k*100)+'%';
       if(k>=1)clearTimer(D);},120);
-    document.getElementById('end').onclick=()=>{clearTimer(D);D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});if(D.cloud){const cid=D.cloud;D.cloud=null;cloudRpc('complete_ride',cid);}saveStore();D.step='done';render();};
+    document.getElementById('end').onclick=()=>{
+      if(live&&GPS.lastAt&&Date.now()-GPS.lastAt<30000){const mi=havMi(DRV,q.dest);if(mi>0.5&&!confirm('You are '+mi.toFixed(1)+' mi from the drop-off. Complete the trip anyway?'))return;}
+      clearTimer(D);D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});if(D.cloud){const cid=D.cloud;D.cloud=null;cloudRpc('complete_ride',cid);}saveStore();D.step='done';render();};
   }
   if(s==='done'){
     const rc=D.req.rc, bal=curBal();
