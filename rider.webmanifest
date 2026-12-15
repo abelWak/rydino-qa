@@ -1,0 +1,32 @@
+{
+  "id": "rydino-rider",
+  "name": "Rydino",
+  "short_name": "Rydino",
+  "description": "Request a ride and track your driver.",
+  "start_url": "rider.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#0a56c9",
+  "icons": [
+    {
+      "src": "rider-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "rider-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "rider-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

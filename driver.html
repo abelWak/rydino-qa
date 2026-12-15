@@ -9,6 +9,10 @@
 <meta name="theme-color" content="#0a56c9">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Rydino Driver">
+<link rel="manifest" href="driver.webmanifest">
+<link rel="apple-touch-icon" href="driver-180.png">
+<link rel="icon" type="image/png" href="driver-192.png">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
 <style>/* required styles */
@@ -2072,5 +2076,27 @@ if(APP!=='both'){const sw=document.querySelector('.switch');if(sw)sw.style.displ
 render();cloudStat();cloudInit();
 </script>
 
+<div id="pwa-b" hidden role="dialog" aria-label="Install Rydino" style="position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:99999;background:#0a2a66;color:#fff;border-radius:14px;padding:12px 14px;align-items:center;gap:10px;font:14px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.35);max-width:420px;margin:0 auto">
+<span id="pwa-t" style="flex:1"></span><button id="pwa-i" hidden style="font:600 14px system-ui;background:#fff;color:#0a2a66;border:0;border-radius:10px;padding:8px 14px">Install</button>
+<button id="pwa-x" aria-label="Dismiss" style="background:none;border:0;color:#fff;font-size:20px;line-height:1;padding:4px 6px">&times;</button></div>
+<script>
+(function(){
+  var APPN='driver',KEY='rydino_pwa_hide_'+APPN;
+  if('serviceWorker' in navigator&&window.isSecureContext&&location.protocol!=='file:'){
+    window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).catch(function(){});});}
+  var standalone=(window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone===true;
+  if(standalone||!window.isSecureContext)return;
+  try{if(localStorage.getItem(KEY))return;}catch(e){}
+  var b=document.getElementById('pwa-b'),t=document.getElementById('pwa-t'),i=document.getElementById('pwa-i'),dp=null;
+  var name=APPN==='driver'?'Rydino Driver':'Rydino';
+  function show(){b.hidden=false;b.style.display='flex';}
+  document.getElementById('pwa-x').onclick=function(){b.hidden=true;b.style.display='none';try{localStorage.setItem(KEY,String(Date.now()));}catch(e){}};
+  window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();dp=e;t.textContent='Install '+name+' on your phone for quick access.';i.hidden=false;setTimeout(show,3000);});
+  i.onclick=function(){if(!dp)return;dp.prompt();dp.userChoice.then(function(){dp=null;b.hidden=true;b.style.display='none';});};
+  window.addEventListener('appinstalled',function(){b.hidden=true;b.style.display='none';});
+  var ios=/iphone|ipad|ipod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(ios){t.innerHTML='Install '+name+': tap the <b>Share</b> button, then <b>Add to Home Screen</b>.';setTimeout(show,3000);}
+})();
+</script>
 </body>
 </html>
