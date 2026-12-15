@@ -860,8 +860,8 @@ const RIDES = [
   {id:'cmf', name:'Rydino Comfort', desc:'Newer cars, extra room', mult:1.3, seats:4},
   {id:'xl',  name:'Rydino XL',      desc:'Up to 6 riders',         mult:1.7, seats:6},
 ];
-/* Fees. Change these numbers and the whole app updates. Airport fee is an example amount. */
-const PRICING = {base:2.50, perMile:1.35, perMin:0.30, minTrip:4.00, bookingFee:2.00, insuranceRate:0.24, airportFee:3.00};
+/* Fees and the promo code. These are the starting values; the Rydino cloud sends the current ones (set on the admin page) as soon as the app connects. */
+const PRICING = {base:2.50, perMile:1.35, perMin:0.30, minTrip:4.00, bookingFee:2.00, insuranceRate:0.24, airportFee:3.00, setAside:0.20, promoCode:'RYDINO5', promoAmount:5, promoOn:true};
 const DRIVERS = [
   {name:'Marcus T.', car:'Toyota Camry, silver', plate:'RDY 4821', rating:4.93},
 ];
@@ -871,7 +871,7 @@ const PAYMENTS = [
   {id:'mc',    label:'Mastercard •••• 8817', sub:'Expires 02/27',       kind:'card'},
   {id:'cash',  label:'Cash',                 sub:'Pay your driver',     kind:'cash'},
 ];
-const PROMOS = {RYDINO5:5};
+const amt = n => Number.isInteger(+n)?'$'+(+n):'$'+(+n).toFixed(2);
 const money = n => '$'+n.toFixed(2);
 function mins(mi){return Math.max(4,Math.round(mi*2.7+3));}
 function breakdown(mi,mult,air,toll){
@@ -880,18 +880,22 @@ function breakdown(mi,mult,air,toll){
   const tl=toll>0?Math.round(toll*100)/100:0;   // estimated tolls: the rider pays them, the driver gets them in full
   return {trip,airport,toll:tl,total:trip+airport+tl};
 }
-const SETASIDE=0.20, CARD={rate:0.029,fixed:0.30};
+const CARD={rate:0.029,fixed:0.30};
+function kickOf(x){const k=x&&(x.rc?x.rc.kick:x.kick);return k!=null?+k:PRICING.setAside;}   // the $ set aside on one trip (the amount it was booked with)
+function insPct(rc){const r=rc&&rc.insRate!=null?rc.insRate:PRICING.insuranceRate;return +(r*100).toFixed(1);}
 function takeOf(t){return t.pay+(t.tip||0);}
 function monthKey(ts){const d=new Date(ts);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
-function balFor(key){const ts=D.trips.filter(t=>monthKey(t.ts)===key);return ts.reduce((a,t)=>a+takeOf(t),0)+SETASIDE*ts.length;}
+function balFor(key){const ts=D.trips.filter(t=>monthKey(t.ts)===key);return ts.reduce((a,t)=>a+takeOf(t)+kickOf(t),0);}
 function curBal(){return balFor(monthKey(Date.now()));}
-function driverReceipt(customer,toll){   // customer = everything the rider pays, tolls included
+function driverReceipt(customer,toll,snap){   // customer = everything the rider pays, tolls included; snap = the fee terms the ride was booked with
   toll=toll||0;const fareOnly=customer-toll;   // Rydino's fees are worked out on the fare without tolls
-  const c2=x=>Math.round(x*100)/100;
-  const booking=PRICING.bookingFee, insurance=c2(fareOnly*PRICING.insuranceRate), card=c2(fareOnly*CARD.rate+CARD.fixed);
+  const c2=x=>Math.round(x*100)/100,sn=snap||{};
+  const booking=sn.booking!=null?sn.booking:PRICING.bookingFee, insRate=sn.insRate!=null?sn.insRate:PRICING.insuranceRate, kick=sn.kick!=null?sn.kick:PRICING.setAside;
+  const insurance=c2(fareOnly*insRate), card=c2(fareOnly*CARD.rate+CARD.fixed);
   const take=c2(customer-booking-insurance-card);
-  return {customer,toll,booking,insurance,card,take};
+  return {customer,toll,booking,insRate,kick,insurance,card,take};
 }
+function snapOf(r){return {booking:r.booking_fee!=null?+r.booking_fee:null,insRate:r.insurance_rate!=null?+r.insurance_rate:null,kick:r.setaside!=null?+r.setaside:null};}
 function fare(mi,mult,air,toll){return breakdown(mi,mult,air,toll).total;}
 function range(mi,mult,air,toll){const f=fare(mi,mult,air,toll);return [Math.floor(f*0.97),Math.ceil(f*1.05)];}
 
@@ -1180,7 +1184,7 @@ function cloudProfilesSoon(){if(!CLOUD.on)return;clearTimeout(_pt);_pt=setTimeou
       .then(()=>api('PATCH',tb+'?id=eq.'+CLOUD.uid,{name:a.name,phone:a.phone},'return=minimal')).catch(()=>{});});},600);}
 function destFromRow(r){const p=PLACES.find(x=>x.name===r.dest_name);if(p)return Object.assign({},p);
   return {name:r.dest_name,lat:r.dest_lat,lng:r.dest_lng,x:189.5,y:119.5,mi:+r.miles,airport:+r.airport_fee>0};}
-function reqFromRow(r){const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0);
+function reqFromRow(r){const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0,snapOf(r));
   return {id:r.id,dest:destFromRow(r),pickup:r.pickup_name||'Midtown, Houston',toPickup:1.4,rc,pay:Math.round(rc.take*100)/100,riderName:r.rider_name||'Rider'};}
 const TOLLS_ON=false;   // switch to true once the Google toll lookup is set up in Supabase
 const TOLL_CACHE={};
@@ -1205,7 +1209,7 @@ async function cloudRequestRide(){   // the server works out the price from the 
   const d=R.dest,r=RIDES.find(x=>x.id===R.ride);
   const out=await api('POST','rpc/request_ride',{p_pickup_name:PICKUP.name,p_pickup_lat:PICKUP.lat,p_pickup_lng:PICKUP.lng,
     p_dest_name:d.name,p_dest_lat:d.lat,p_dest_lng:d.lng,p_miles:d.mi,p_ride_type:r.name,
-    p_promo:(R.promo&&R.promoCode)?R.promoCode:null,p_payment:payOf(R.pay).label,p_airport_hint:!!d.airport});
+    p_promo:(R.promo&&R.promoCode)?R.promoCode:null,p_payment:payOf(R.pay).label,p_airport_hint:!!d.airport,p_config_version:CFG.ver});
   return Array.isArray(out)?out[0]:out;
 }
 async function pullHistory(){
@@ -1220,9 +1224,9 @@ async function pullHistory(){
       HIST.push({id:r.id,ts:Date.parse(r.created_at),dest:destFromRow(r),ride:ride.id,rideName:r.ride_type,trip:+r.trip_fare,airport:+r.airport_fee,toll:+r.toll||0,
         promoCode:r.promo_code||'',disc:+r.discount,total:r.status==='cancelled'?0:+r.total,pm:r.payment,status:r.status,rating:r.rating||0,driver:r.driver_name||'',tip:+r.tip||0,comment:r.rider_comment||''});n++;}
     if(r.driver_id===CLOUD.uid&&r.status==='completed'&&!D.trips.some(x=>x.id===r.id)){
-      const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0);
+      const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0,snapOf(r));
       D.trips.push({id:r.id,ts:Date.parse(r.completed_at||r.created_at),dest:destFromRow(r),mi:+r.miles,rc,pay:earn[r.id]!=null?earn[r.id]:rc.take,tip:+r.tip||0,comment:r.rider_comment||'',rider:r.rider_name||''});n++;}
-    else if(r.driver_id===CLOUD.uid&&r.status==='completed'){const t=D.trips.find(x=>x.id===r.id);if(t&&((t.tip||0)!==(+r.tip||0)||(t.comment||'')!==(r.rider_comment||''))){t.tip=+r.tip||0;t.comment=r.rider_comment||'';t.rider=r.rider_name||'';n++;}}
+    else if(r.driver_id===CLOUD.uid&&r.status==='completed'){const t=D.trips.find(x=>x.id===r.id);if(t&&t.rc&&t.rc.kick==null&&r.setaside!=null){t.rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0,snapOf(r));n++;}if(t&&((t.tip||0)!==(+r.tip||0)||(t.comment||'')!==(r.rider_comment||''))){t.tip=+r.tip||0;t.comment=r.rider_comment||'';t.rider=r.rider_name||'';n++;}}
   });
   if(getSeen()===null)putSeen(rows.filter(r=>r.driver_id===CLOUD.uid&&+r.tip>0).map(r=>r.id));
   HIST.sort((a,b)=>b.ts-a.ts);
@@ -1303,6 +1307,28 @@ async function checkTips(){
   }catch(e){}
   _tipBusy=false;
 }
+/* ---------- settings from the admin page (fees, promo code) ---------- */
+const CFG={ver:null};
+const CFG_KEYS=['base','perMile','perMin','minTrip','bookingFee','insuranceRate','airportFee','setAside','promoCode','promoAmount','promoOn'];
+let _cfgBusy=false;
+async function pullConfig(force){
+  if(!CLOUD.on||_cfgBusy)return;_cfgBusy=true;
+  try{
+    const rows=await api('GET','app_config?select=cfg,version&id=eq.1');
+    const row=rows&&rows[0];if(!row)return;
+    if(!force&&CFG.ver===row.version)return;
+    const first=CFG.ver===null;CFG.ver=row.version;
+    let ch=false;const c=row.cfg||{};
+    CFG_KEYS.forEach(k=>{if(c[k]!==undefined&&c[k]!==null&&PRICING[k]!==c[k]){PRICING[k]=c[k];ch=true;}});
+    if(!ch)return;
+    if(R.promoCode){if(PRICING.promoOn&&R.promoCode===String(PRICING.promoCode).toUpperCase())R.promo=PRICING.promoAmount;else{R.promo=0;R.promoMsg='That code is no longer valid.';}}
+    const typing=document.activeElement&&/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
+    if(mode==='rider'&&ACCT.rider.in&&['home','options','payment'].includes(R.step)){
+      if(!typing)render();
+      if(!first&&['options','payment'].includes(R.step))showToast('Prices updated','Your fare now reflects the latest rates.',()=>{});
+    }
+  }catch(e){}finally{_cfgBusy=false;}
+}
 async function cloudInit(){
   try{
     let s=null;try{s=JSON.parse(localStorage.getItem(SES_KEY)||'null');}catch(e){}
@@ -1312,8 +1338,11 @@ async function cloudInit(){
     }else await newAnon();
     CLOUD.on=true;cloudStat();cloudProfilesSoon();
     if(!ACCT[mode].in&&A[mode].step==='phone'&&!A[mode].phone)render();
+    await pullConfig();
     await pullHistory();
     setInterval(checkTips,6000);
+    setInterval(pullConfig,45000);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)pullConfig();});
   }catch(e){CLOUD.on=false;CLOUD.err=String(e&&e.message||e);cloudStat();if(!ACCT[mode].in&&A[mode].step==='phone'&&!A[mode].phone)render();}
 }
 
@@ -1479,10 +1508,10 @@ function drvLines(rc){return `
   <div class="hist"><span>Customer pays</span><span>${money(rc.customer)}</span></div>
   ${rc.toll?`<div class="hist"><span>Includes tolls (paid to you in full)</span><span>${money(rc.toll)}</span></div>`:''}
   <div class="hist"><span>Rydino flat booking fee</span><span>−${money(rc.booking)}</span></div>
-  <div class="hist"><span>Estimated insurance (${Math.round(PRICING.insuranceRate*100)}%)</span><span>−${money(rc.insurance)}</span></div>
+  <div class="hist"><span>Estimated insurance (${insPct(rc)}%)</span><span>−${money(rc.insurance)}</span></div>
   <div class="hist"><span>Card processing (2.9% + $0.30)</span><span>−${money(rc.card)}</span></div>
   <div class="hist take"><span>You take home</span><b>${money(rc.take)}</b></div>
-  <div class="hist"><span>Rydino set aside for you on this trip</span><b>${money(SETASIDE)}</b></div>`;}
+  <div class="hist"><span>Rydino set aside for you on this trip</span><b>${money(kickOf({rc}))}</b></div>`;}
 function renderDriverTabs(){
   const s=D.step,ac=ACCT.driver,list=D.trips.slice().sort((a,b)=>b.ts-a.ts),full='max-height:none;flex:1;border-top:0';
   const bal=curBal();
@@ -1613,7 +1642,8 @@ function renderRider(){
         R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status,driver_name`))[0];
           if(x&&x.status==='accepted'){clearTimer(R);R.req=null;R.driver=Object.assign({},DRIVERS[0],{name:x.driver_name||'Your driver'});R.step='pickup';R.eta=4;render();
           const t1=esc(R.driver.name)+' accepted your ride',t2='Arriving in about 4 min';showToast(t1,t2);notifyNative(R.driver.name+' accepted your ride',t2);}}catch(e){}},2000);
-      }).catch(()=>{if(R.req===tk){const m=document.getElementById('smsg');if(m)m.textContent='Could not reach the Rydino cloud. Using a demo driver.';R.timer=setTimeout(goDemo,1500);}});
+      }).catch(e=>{if(R.req===tk&&/price changed/i.test(String(e&&e.message))){clearTimer(R);R.req=null;R.step='options';pullConfig(true).then(()=>{render();showToast('The price just changed','Please check the new price and request again.',()=>{});});return;}
+        if(R.req===tk){const m=document.getElementById('smsg');if(m)m.textContent='Could not reach the Rydino cloud. Using a demo driver.';R.timer=setTimeout(goDemo,1500);}});
       setTimeout(()=>{const b=document.getElementById('demo');if(b&&R.step==='searching'){b.style.display='';const m=document.getElementById('smsg');if(m)m.textContent='No drivers online yet. We will keep looking.';}},15000);
     }else{
       R.timer=setTimeout(()=>{R.step='pickup';R.eta=4;render();},2200);
@@ -1671,7 +1701,7 @@ function renderRider(){
       <div class="rides" role="group" aria-label="Payment methods">${PAYMENTS.map(p=>`<button class="pm" data-id="${p.id}" aria-pressed="${R.pay===p.id}">${pmIcon(p)}<span class="grow"><b>${p.label}</b><br><span class="muted">${p.sub}</span></span><span class="chk" aria-hidden="true">${R.pay===p.id?'✓':''}</span></button>`).join('')}</div>
       <button class="btn ghost" id="addcard">+ Add a demo card</button>
       <h3>Promo code</h3>
-      <div class="promo"><input id="promo" placeholder="Try RYDINO5" autocomplete="off" aria-label="Promo code" value="${R.promoCode}"><button class="btn dark" id="apply">Apply</button></div>
+      <div class="promo"><input id="promo" placeholder="${PRICING.promoOn?'Try '+PRICING.promoCode:'Promo code'}" autocomplete="off" aria-label="Promo code" value="${R.promoCode}"><button class="btn dark" id="apply">Apply</button></div>
       <p class="muted" id="pmsg" role="status">${R.promoMsg}</p>
       <button class="btn main" id="paydone">Done</button>
       <p class="demo">Demo screen. No real payments are made. Never type a real card number into a prototype.</p>
@@ -1681,7 +1711,7 @@ function renderRider(){
     document.getElementById('addcard').onclick=()=>{const n=PAYMENTS.filter(p=>p.id.startsWith('demo')).length;
       const last=['1111','0005','9424'][n%3];const id='demo'+n;PAYMENTS.splice(PAYMENTS.length-1,0,{id,label:'Debit •••• '+last,sub:'Demo card',kind:'card'});R.pay=id;renderRider();};
     document.getElementById('apply').onclick=()=>{const c=document.getElementById('promo').value.trim().toUpperCase();
-      if(PROMOS[c]){R.promo=PROMOS[c];R.promoCode=c;R.promoMsg='$'+PROMOS[c]+' off your next ride.';}
+      if(c&&PRICING.promoOn&&c===String(PRICING.promoCode).toUpperCase()){R.promo=PRICING.promoAmount;R.promoCode=c;R.promoMsg=amt(PRICING.promoAmount)+' off your next ride.';}
       else{R.promo=0;R.promoCode=c;R.promoMsg=c?'That code is not valid.':'Enter a code first.';}renderRider();};
   }
   if(s==='done'){
@@ -1814,10 +1844,10 @@ function renderDriver(){
         <div class="hist"><span>Customer pays</span><span>${money(rc.customer)}</span></div>
         ${rc.toll?`<div class="hist"><span>Includes tolls (paid to you in full)</span><span>${money(rc.toll)}</span></div>`:''}
         <div class="hist"><span>Rydino flat booking fee</span><span>−${money(rc.booking)}</span></div>
-        <div class="hist"><span>Estimated insurance (${Math.round(PRICING.insuranceRate*100)}%)</span><span>−${money(rc.insurance)}</span></div>
+        <div class="hist"><span>Estimated insurance (${insPct(rc)}%)</span><span>−${money(rc.insurance)}</span></div>
         <div class="hist"><span>Card processing (2.9% + $0.30)</span><span>−${money(rc.card)}</span></div>
         <div class="hist take"><span>You take home</span><b>${money(rc.take)}</b></div>
-        <div class="hist"><span>Rydino set aside for you on this trip</span><b>${money(SETASIDE)}</b></div>
+        <div class="hist"><span>Rydino set aside for you on this trip</span><b>${money(kickOf({rc}))}</b></div>
         <div class="hist"><span>Your monthly balance</span><b>${money(bal)}</b></div>
       </div>
       <p class="muted">Your monthly balance will be transferred at the end of the month.</p>

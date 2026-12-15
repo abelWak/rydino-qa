@@ -41,6 +41,12 @@ label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}
 .cmt{margin-top:4px;font-style:italic;color:var(--mut);font-size:13px;overflow-wrap:anywhere}
 .empty{color:var(--mut);padding:18px 0;text-align:center}
 .hide{display:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.fld small{display:block;color:var(--mut);font-size:12px;margin-top:3px}
+.sw{display:flex;align-items:center;gap:8px;margin-top:26px}.sw input{width:auto}
+h3{margin:0 0 4px;font-size:16px}
+.pv .row{padding:7px 0}
+.ok{color:var(--ok)}
 </style></head>
 <body><div class="wrap">
 
@@ -67,7 +73,7 @@ label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}
 const SB='https://fpznsafttsueepcizetj.supabase.co';
 const KEY='sb_publishable_J7gjCoHHWvyYnhALE-isjQ_0b-65pOt';
 const SES='rydino_admin_session';
-let S=null, D={rides:[],drivers:[],riders:[],earn:[],bal:[]}, TAB='overview', FILT={status:'all',q:''};
+let S=null, D={rides:[],drivers:[],riders:[],earn:[],bal:[],cfg:null,ver:0,hist:[]}, TAB='overview', FILT={status:'all',q:''};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>'$'+(Number(n)||0).toFixed(2);
@@ -97,13 +103,15 @@ async function api(method,path,body){
 async function load(){
   $('view').innerHTML='<div class="empty">Loading…</div>';
   try{
-    const [rides,drivers,riders,earn,bal]=await Promise.all([
+    const [rides,drivers,riders,earn,bal,cfgRow,hist]=await Promise.all([
       api('GET','rides?select=*&order=created_at.desc&limit=1000'),
       api('GET','drivers?select=*&order=created_at.desc'),
       api('GET','riders?select=id,name,phone'),
       api('GET','ride_earnings?select=ride_id,take'),
-      api('POST','rpc/admin_balances',{})]);
-    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[]};
+      api('POST','rpc/admin_balances',{}),
+      api('GET','app_config?select=cfg,version&id=eq.1').catch(()=>null),
+      api('GET','config_history?select=*&order=at.desc&limit=15').catch(()=>[])]);
+    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?cfgRow[0].cfg:null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[]};
     render();
   }catch(e){
     if(/not allowed/i.test(e.message)||/permission denied/i.test(e.message)){signOut('This account is not an admin.');return;}
@@ -113,7 +121,7 @@ async function load(){
 function tabs(){
   const pend=D.drivers.filter(d=>d.status==='pending').length;
   const unpaid=D.bal.filter(b=>b.status!=='paid').length;
-  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')]];
+  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['settings','Settings']];
   $('tabs').innerHTML=T.map(([k,l])=>'<button class="tab'+(k===TAB?' on':'')+'" data-t="'+k+'">'+esc(l)+'</button>').join('');
   $('tabs').querySelectorAll('.tab').forEach(b=>b.onclick=()=>{TAB=b.dataset.t;render();});
 }
@@ -123,7 +131,8 @@ function render(){
   if(TAB==='overview')v.innerHTML=ovHtml();
   else if(TAB==='trips'){v.innerHTML=tripsShell();bindTrips();drawTrips();}
   else if(TAB==='drivers'){v.innerHTML=drvHtml();bindDrv();}
-  else {v.innerHTML=payHtml();bindPay();}
+  else if(TAB==='payouts'){v.innerHTML=payHtml();bindPay();}
+  else {v.innerHTML=setHtml();bindSet();}
 }
 function ovHtml(){
   const done=D.rides.filter(r=>r.status==='completed');
@@ -208,6 +217,71 @@ function bindPay(){
     try{await api('POST','rpc/admin_mark_paid',{p_driver:x.driver_id,p_month:String(x.month).slice(0,10),p_paid:paid});await load();}
     catch(e){alert('Could not update: '+e.message);b.disabled=false;}
   });
+}
+
+/* ---------- settings ---------- */
+const FIELDS=[
+ {g:'Rydino fees and driver pay',f:[
+  {k:'bookingFee',l:'Rydino booking fee ($ per trip)',h:'Taken from the driver\'s share of every trip',step:'0.05'},
+  {k:'insuranceRate',l:'Insurance share (%)',h:'Percent of the fare, taken from the driver\'s share',step:'0.5',pct:1},
+  {k:'setAside',l:'Set-aside per trip ($)',h:'Rydino adds this to each driver\'s monthly balance',step:'0.05'}]},
+ {g:'Rider discount',f:[
+  {k:'promoCode',l:'Promo code',h:'Letters and numbers, 3 to 20',text:1},
+  {k:'promoAmount',l:'Discount ($ off a ride)',h:'Rydino pays this, not the driver',step:'0.50'},
+  {k:'promoOn',l:'Discount is on',bool:1}]},
+ {g:'Fares',f:[
+  {k:'base',l:'Starting fare ($)',step:'0.05'},{k:'perMile',l:'Per mile ($)',step:'0.05'},{k:'perMin',l:'Per minute ($)',step:'0.01'},
+  {k:'minTrip',l:'Minimum trip price ($)',step:'0.25'},{k:'airportFee',l:'Airport fee ($)',step:'0.25'}]}];
+const LABEL={};FIELDS.forEach(g=>g.f.forEach(f=>LABEL[f.k]=f.l.replace(/ \(.*\)/,'')));
+function fmtV(k,v){if(k==='promoOn')return v?'on':'off';if(k==='promoCode')return String(v);if(k==='insuranceRate')return +(v*100).toFixed(1)+'%';return money(v);}
+function setHtml(){
+  const c=D.cfg;
+  if(!c)return '<div class="card"><b>Settings are not set up yet.</b><div class="mut">Run rydino_config.sql in Supabase, then press Refresh.</div></div>';
+  const form=FIELDS.map(g=>'<div class="card"><h3>'+esc(g.g)+'</h3><div class="grid">'+g.f.map(f=>{
+    const v=f.pct?+(c[f.k]*100).toFixed(1):c[f.k];
+    if(f.bool)return '<label class="sw"><input type="checkbox" data-k="'+f.k+'"'+(c[f.k]?' checked':'')+'> '+esc(f.l)+'</label>';
+    return '<div class="fld"><label for="f_'+f.k+'">'+esc(f.l)+'</label><input id="f_'+f.k+'" data-k="'+f.k+'" '+(f.text?'type="text" maxlength="20" style="text-transform:uppercase"':'type="number" min="0" step="'+f.step+'" inputmode="decimal"')
+      +' value="'+esc(v)+'">'+(f.h?'<small>'+esc(f.h)+'</small>':'')+'</div>';}).join('')+'</div></div>').join('');
+  const hist=D.hist.length?D.hist.map(h=>'<div class="row"><div class="l"><b>'+esc(fdate(h.at))+'</b><div class="mut">'+esc(h.by_email||'')+'</div></div><div class="r" style="white-space:normal">'
+     +Object.entries(h.changes||{}).map(([k,x])=>'<div>'+esc(LABEL[k]||k)+': <span class="mut">'+esc(fmtV(k,x.from))+'</span> → <b>'+esc(fmtV(k,x.to))+'</b></div>').join('')+'</div></div>').join(''):'<div class="empty">No changes yet.</div>';
+  return '<div class="card pv" id="pv"></div>'+form
+   +'<div class="card"><div class="err" id="serr"></div><button class="btn" id="save" disabled>Save changes</button> <span class="mut" id="sinfo">Version '+D.ver+'. Apps pick up new settings within a minute.</span></div>'
+   +'<div class="card"><h3>Recent changes</h3>'+hist+'</div>';
+}
+function readForm(){
+  const o={};$('view').querySelectorAll('[data-k]').forEach(i=>{const k=i.dataset.k,f=FIELDS.flatMap(g=>g.f).find(x=>x.k===k);
+    if(f.bool)o[k]=i.checked;else if(f.text)o[k]=i.value.trim().toUpperCase();else{const n=parseFloat(i.value);o[k]=isFinite(n)?(f.pct?Math.round(n*10)/1000:n):NaN;}});return o;}
+function diffCfg(o){const d={};Object.keys(o).forEach(k=>{const a=o[k],b=D.cfg[k];const same=(typeof a==='number'&&typeof b==='number')?Math.abs(a-b)<1e-9:a===b;if(!same)d[k]=[b,a];});return d;}
+function preview(o){
+  const c2=x=>Math.round(x*100)/100,mi=10,mins=Math.max(4,Math.round(mi*2.7+3));
+  const trip=c2(Math.max(o.minTrip,o.base+o.perMile*mi+o.perMin*mins)),ins=c2(trip*o.insuranceRate),card=c2(trip*0.029+0.30),take=c2(trip-o.bookingFee-ins-card);
+  const disc=o.promoOn?Math.min(o.promoAmount,trip-1):0;
+  const mt=o.minTrip,mtake=c2(mt-o.bookingFee-c2(mt*o.insuranceRate)-c2(mt*0.029+0.30));
+  return '<h3>What a 10-mile Rydino Go trip looks like</h3><div class="mut">About '+mins+' minutes, no airport, no tip</div>'
+   +'<div class="row"><span>Rider pays</span><b>'+money(trip)+'</b></div>'
+   +(o.promoOn?'<div class="row"><span>…with the promo code '+esc(o.promoCode)+'</span><b>'+money(trip-disc)+'</b></div>':'')
+   +'<div class="row"><span>Rydino booking fee</span><span>'+money(o.bookingFee)+'</span></div>'
+   +'<div class="row"><span>Insurance share</span><span>'+money(ins)+'</span></div>'
+   +'<div class="row"><span>Card fee (fixed by Stripe)</span><span>'+money(card)+'</span></div>'
+   +'<div class="row"><span>Driver takes home</span><b class="'+(take<0?'err':'')+'">'+money(take)+'</b></div>'
+   +'<div class="row"><span>Set-aside added for the driver</span><span>'+money(o.setAside)+'</span></div>'
+   +'<div class="mut">Shortest possible trip ('+money(mt)+'): driver takes home '+money(mtake)+'</div>';
+}
+function bindSet(){
+  if(!D.cfg)return;
+  const upd=()=>{const o=readForm(),bad=Object.values(o).some(x=>typeof x==='number'&&!isFinite(x));
+    if(!bad)$('pv').innerHTML=preview(o);
+    $('save').disabled=bad||!Object.keys(diffCfg(o)).length;$('serr').textContent='';};
+  $('view').querySelectorAll('[data-k]').forEach(i=>{i.oninput=upd;i.onchange=upd;});upd();
+  $('save').onclick=async()=>{
+    const o=readForm(),d=diffCfg(o),ks=Object.keys(d);if(!ks.length)return;
+    const msg='Change these settings?\n\n'+ks.map(k=>'• '+(LABEL[k]||k)+': '+fmtV(k,d[k][0])+' → '+fmtV(k,d[k][1])).join('\n')+'\n\nNew rides use the new values. Rides already requested keep the terms they were booked with.';
+    if(!confirm(msg))return;
+    const body={};ks.forEach(k=>body[k]=o[k]);
+    $('save').disabled=true;$('serr').textContent='';
+    try{await api('POST','rpc/admin_set_config',{p_cfg:body});await load();}
+    catch(e){$('serr').textContent='Not saved: '+e.message;$('save').disabled=false;}
+  };
 }
 function show(app){$('login').classList.toggle('hide',app);$('app').classList.toggle('hide',!app);}
 function signOut(msg){S=null;try{localStorage.removeItem(SES);}catch(e){}$('pw').value='';$('lerr').textContent=msg||'';show(false);}
