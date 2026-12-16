@@ -2071,7 +2071,7 @@ function renderDriver(){
       D.poll=setInterval(async()=>{try{
         const st=((await api('POST','rpc/driver_quote_state',{p_ride:q.id}))||[])[0];if(!st||D.step!=='quoted'||D.req!==q)return;
         if(st.state==='chosen')won(+st.amount);
-        else if(st.state==='lost')out('The rider chose another driver','Keep going, the next request is on its way.');
+        else if(st.state==='lost')out('The rider chose another driver','The trip was booked at '+money(+st.amount)+'. The next request is on its way.');
         else if(st.state==='cancelled')out('Request cancelled','The rider cancelled this ride.');
         else if(st.state==='expired'||st.state==='gone')out('This request is closed','The rider did not choose in time.');
         else{const n=Math.max(0,(+st.quotes||0)-1),el=document.getElementById('qc');if(el)el.textContent=n?n+' other driver'+(n>1?'s':'')+' also sent a price.':'The rider is looking at prices now.';}
