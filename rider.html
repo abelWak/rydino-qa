@@ -2160,6 +2160,8 @@ function renderDriver(){
   }
 }
 
+/* every redraw re-attaches the bottom buttons (some redraws call renderRider/renderDriver directly) */
+{const _rr=renderRider,_rd=renderDriver;renderRider=function(){_rr();bindNav();};renderDriver=function(){_rd();bindNav();};}
 /* ---------- mode switch ---------- */
 function setMode(m){
   clearTimer(R);clearTimer(D);mode=m;
