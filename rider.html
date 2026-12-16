@@ -901,7 +901,7 @@ function kickOf(x){const k=x&&(x.rc?x.rc.kick:x.kick);return k!=null?+k:PRICING.
 function insPct(rc){const r=rc&&rc.insRate!=null?rc.insRate:PRICING.insuranceRate;return +(r*100).toFixed(1);}
 function takeOf(t){return t.pay+(t.tip||0);}
 function monthKey(ts){const d=new Date(ts);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
-function balFor(key){const ts=D.trips.filter(t=>monthKey(t.ts)===key);return ts.reduce((a,t)=>a+takeOf(t)+kickOf(t),0);}
+function balFor(key){const ts=D.trips.filter(t=>monthKey(t.ts)===key);return ts.reduce((a,t)=>a+kickOf(t),0);}   // the bonus only: what Rydino sets aside for the driver on each trip (take-home and tips are not included)
 function curBal(){return balFor(monthKey(Date.now()));}
 function driverReceipt(customer,toll,snap){   // customer = everything the rider pays, tolls included; snap = the fee terms the ride was booked with
   toll=toll||0;const fareOnly=customer-toll;   // Rydino's fees are worked out on the fare without tolls
@@ -1697,7 +1697,7 @@ function renderDriverTabs(){
       <span class="grow"><b>${esc(t.dest.name)}</b><br><span class="muted">${fmtWhen(t.ts)} · ${t.mi} mi</span></span><span class="tamt">${money(takeOf(t))}</span></button>`).join('');
     phone.innerHTML=header('Trips')+`<div class="screen"><div class="sheet" style="${full}">
       <h2>Your trips</h2>
-      <div class="stats"><div class="stat"><b>${list.length}</b><span>trips</span></div><div class="stat"><b>${money(list.reduce((a,t)=>a+takeOf(t),0))}</b><span>take home</span></div><div class="stat"><b>${money(bal)}</b><span>this month</span></div></div>
+      <div class="stats"><div class="stat"><b>${list.length}</b><span>trips</span></div><div class="stat"><b>${money(list.reduce((a,t)=>a+takeOf(t),0))}</b><span>take home</span></div><div class="stat"><b>${money(bal)}</b><span>monthly bonus</span></div></div>
       ${list.length?`<div>${rows}</div>`:'<p class="muted">No trips yet. Go online to get your first request.</p>'}</div></div>`+navBar('driver','history');
     phone.querySelectorAll('.trip').forEach(b=>b.onclick=()=>{D.sel=b.dataset.id;D.step='ddetail';render();});
   }
@@ -1709,7 +1709,7 @@ function renderDriverTabs(){
       <div>${drvLines(t.rc)}</div>
       ${t.tip?`<div class="hist take"><span>Tip from rider (100% yours)</span><b>+${money(t.tip)}</b></div>`:''}
       ${t.comment?`<p class="note"><b>Rider comment</b><br>${esc(t.comment)}</p>`:''}
-      <p class="muted">Your monthly balance is transferred at the end of the month.</p>
+      <p class="muted">Your monthly bonus is transferred at the end of the month.</p>
     </div></div>`+navBar('driver','history');
     document.getElementById('back').onclick=()=>{D.step='dhistory';render();};
   }
@@ -1718,9 +1718,9 @@ function renderDriverTabs(){
       <div class="row"><div class="avatar" style="width:56px;height:56px;font-size:20px">${initials(ac.name)}</div>
         <div class="grow"><label class="muted" for="acn">Name</label><br><input id="acn" type="text" value="${esc(ac.name)}" maxlength="24" style="width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:600 18px var(--display);padding:2px 0">
         <p class="muted">${esc(ac.phone||'No phone saved')}</p></div></div>
-      <div class="stats"><div class="stat"><b>${money(bal)}</b><span>monthly balance</span></div><div class="stat"><b>4.9</b><span>rating</span></div><div class="stat"><b>${list.length}</b><span>trips</span></div></div>
+      <div class="stats"><div class="stat"><b>${money(bal)}</b><span>monthly bonus</span></div><div class="stat"><b>4.9</b><span>rating</span></div><div class="stat"><b>${list.length}</b><span>trips</span></div></div>
       ${(()=>{const cur=monthKey(Date.now()),ms=[...new Set(D.trips.map(t=>monthKey(t.ts)).concat([cur]))].sort().reverse();
-        return '<h3>Monthly balance</h3><div>'+ms.map(k=>{const p=(D.payouts||[]).find(x=>String(x.month).slice(0,7)===k&&x.status==='paid');
+        return '<h3>Monthly bonus</h3><div>'+ms.map(k=>{const p=(D.payouts||[]).find(x=>String(x.month).slice(0,7)===k&&x.status==='paid');
           const nm=new Date(k+'-15T12:00:00').toLocaleDateString([],{month:'long',year:'numeric'});
           const sub=k===cur?'Builds up all month, sent at month end':p?'Paid '+new Date(p.paid_at||p.created_at).toLocaleDateString([],{month:'short',day:'numeric'}):'Waiting to be sent';
           return `<div class="arow" style="cursor:default"><span>${nm}<br><span class="muted">${sub}</span></span><b>${money(balFor(k))}</b></div>`;}).join('')+'</div>';})()}
@@ -2151,9 +2151,9 @@ function renderDriver(){
         <div class="hist"><span>Card processing (2.9% + $0.30)</span><span>−${money(rc.card)}</span></div>
         <div class="hist take"><span>You take home</span><b>${money(rc.take)}</b></div>
         <div class="hist"><span>Rydino set aside for you on this trip</span><b>${money(kickOf({rc}))}</b></div>
-        <div class="hist"><span>Your monthly balance</span><b>${money(bal)}</b></div>
+        <div class="hist"><span>Your monthly bonus</span><b>${money(bal)}</b></div>
       </div>
-      <p class="muted">Your monthly balance will be transferred at the end of the month.</p>
+      <p class="muted">Your monthly bonus will be transferred at the end of the month.</p>
       <p class="center"><b>No commission. No monthly subscription.</b></p>
       <button class="btn main" id="nx">Keep driving</button></div></div>`;
     document.getElementById('nx').onclick=()=>{D.step='online';render();};
