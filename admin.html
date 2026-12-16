@@ -111,7 +111,7 @@ async function load(){
       api('POST','rpc/admin_balances',{}),
       api('GET','app_config?select=cfg,version&id=eq.1').catch(()=>null),
       api('GET','config_history?select=*&order=at.desc&limit=15').catch(()=>[])]);
-    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?cfgRow[0].cfg:null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[]};
+    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?Object.assign({quoteLow:0.7,quoteHigh:1.5},cfgRow[0].cfg):null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[]};
     render();
   }catch(e){
     if(/not allowed/i.test(e.message)||/permission denied/i.test(e.message)){signOut('This account is not an admin.');return;}
@@ -320,9 +320,12 @@ const FIELDS=[
   {k:'promoOn',l:'Discount is on',bool:1}]},
  {g:'Fares',f:[
   {k:'base',l:'Starting fare ($)',step:'0.05'},{k:'perMile',l:'Per mile ($)',step:'0.05'},{k:'perMin',l:'Per minute ($)',step:'0.01'},
-  {k:'minTrip',l:'Minimum trip price ($)',step:'0.25'},{k:'airportFee',l:'Airport fee ($)',step:'0.25'}]}];
+  {k:'minTrip',l:'Minimum trip price ($)',step:'0.25'},{k:'airportFee',l:'Airport fee ($)',step:'0.25'}]},
+ {g:'Driver price quotes',f:[
+  {k:'quoteLow',l:'Lowest quote (% of the suggested price)',h:'Drivers cannot quote below this. The suggested price comes from the Fares above.',step:'1',pct:1},
+  {k:'quoteHigh',l:'Highest quote (% of the suggested price)',h:'Drivers cannot quote above this',step:'1',pct:1}]}];
 const LABEL={};FIELDS.forEach(g=>g.f.forEach(f=>LABEL[f.k]=f.l.replace(/ \(.*\)/,'')));
-function fmtV(k,v){if(k==='promoOn')return v?'on':'off';if(k==='promoCode')return String(v);if(k==='insuranceRate')return +(v*100).toFixed(1)+'%';return money(v);}
+function fmtV(k,v){if(k==='promoOn')return v?'on':'off';if(k==='promoCode')return String(v);if(k==='insuranceRate'||k==='quoteLow'||k==='quoteHigh')return +(v*100).toFixed(1)+'%';return money(v);}
 function setHtml(){
   const c=D.cfg;
   if(!c)return '<div class="card"><b>Settings are not set up yet.</b><div class="mut">Run rydino_config.sql in Supabase, then press Refresh.</div></div>';
@@ -354,6 +357,7 @@ function preview(o){
    +'<div class="row"><span>Card fee (fixed by Stripe)</span><span>'+money(card)+'</span></div>'
    +'<div class="row"><span>Driver takes home</span><b class="'+(take<0?'err':'')+'">'+money(take)+'</b></div>'
    +'<div class="row"><span>Set-aside added for the driver</span><span>'+money(o.setAside)+'</span></div>'
+   +'<div class="row"><span>Drivers may quote this trip between</span><span>'+money(c2(trip*o.quoteLow))+' and '+money(c2(trip*o.quoteHigh))+'</span></div>'
    +'<div class="mut">Shortest possible trip ('+money(mt)+'): driver takes home '+money(mtake)+'</div>';
 }
 function bindSet(){
