@@ -1391,6 +1391,7 @@ async function cloudRequestRide(){   // the server works out the price from the 
     p_promo:(R.promo&&R.promoCode)?R.promoCode:null,p_payment:payOf(R.pay).label,p_airport_hint:!!d.airport,p_config_version:null});
   return Array.isArray(out)?out[0]:out;
 }
+async function rideStatus(id){try{const x=await api('GET',`rides?id=eq.${id}&select=status`);return x&&x[0]?x[0].status:null;}catch(e){return null;}}
 async function resumeTrip(){   // a reload or closed app during a trip leaves the ride open on the server; bring the driver back to it
   if(!CLOUD.on||!ACCT.driver.in||APP==='rider'||D.cloud)return false;
   const rows=await api('GET',`rides?driver_id=eq.${CLOUD.uid}&status=not.in.(completed,cancelled,expired)&select=*&order=created_at.desc&limit=1`);
@@ -1916,6 +1917,7 @@ function renderRider(){
       if(k>=1){clearInterval(R.timer);R.timer=null;}},200);
     if(R.cloud)R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status`))[0];
       if(x&&x.status==='in_progress'){clearTimer(R);R.step='trip';render();}
+      else if(x&&x.status==='completed'){clearTimer(R);RLOC=null;R.step='done';render();}
       else if(x&&x.status==='cancelled'){clearTimer(R);R.cloud=null;R.step='home';render();showToast('Your driver cancelled','You can request another ride.');notifyNative('Your driver cancelled','You can request another ride.');}}catch(e){}},2000);
   }
   if(s==='trip'){
@@ -1939,7 +1941,8 @@ function renderRider(){
       if(k>=1){clearInterval(R.timer);R.timer=null;if(!R.cloud)setTimeout(()=>{if(R.step==='trip'){R.step='done';render();}},700);}};
     if(R.cloud&&LIVE())startRiderLoc();else R.timer=setInterval(tick,120);
     if(R.cloud)R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status`))[0];
-      if(x&&x.status==='completed'){clearTimer(R);R.step='done';render();}}catch(e){}},2000);
+      if(x&&x.status==='completed'){clearTimer(R);RLOC=null;R.step='done';render();}
+      else if(x&&x.status==='cancelled'){clearTimer(R);RLOC=null;R.cloud=null;R.step='home';render();showToast('Trip cancelled','This ride was cancelled.',()=>{});}}catch(e){}},2000);
     const skb=document.getElementById('skip');if(skb)skb.onclick=()=>{clearTimer(R);R.step='done';render();};
   }
   if(s==='payment'){
@@ -2139,7 +2142,13 @@ function renderDriver(){
       D.liveUI();}
     document.getElementById('go').onclick=()=>{
       if(live&&GPS.lastAt&&Date.now()-GPS.lastAt<30000){const mi=havMi(DRV,{lat:q.pickupLat,lng:q.pickupLng});if(mi>0.5&&!confirm('You are '+mi.toFixed(1)+' mi from the pickup. Start the trip anyway?'))return;}
-      if(D.cloud)cloudRpc('start_ride',D.cloud);q.startPos={lat:DRV.lat,lng:DRV.lng};D.step='trip';render();};
+      const goB=document.getElementById('go');
+      const begin=()=>{q.startPos={lat:DRV.lat,lng:DRV.lng};D.step='trip';render();};
+      if(!(D.cloud&&CLOUD.on)){begin();return;}
+      goB.disabled=true;goB.textContent='Starting…';
+      api('POST','rpc/start_ride',{p_id:D.cloud}).then(begin).catch(async e=>{
+        const st=await rideStatus(D.cloud);if(st==='in_progress'){begin();return;}
+        goB.disabled=false;goB.textContent='Start trip';showToast('Could not start the trip',esc(errText(e))+' Please try again.',()=>{});});};
     document.getElementById('cx').onclick=()=>{if(D.cloud){cloudCancel(D.cloud);D.cloud=null;}D.step='online';render();};
     if(D.cloud)D.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${D.cloud}&select=status`))[0];
       if(x&&x.status==='cancelled'){const nm=(D.req&&D.req.riderName)||'The rider';clearTimer(D);D.cloud=null;D.cmsg={rider:nm};D.step='rcancel';render();
@@ -2169,7 +2178,13 @@ function renderDriver(){
       if(k>=1)clearTimer(D);},120);
     document.getElementById('end').onclick=()=>{
       if(live&&GPS.lastAt&&Date.now()-GPS.lastAt<30000){const mi=havMi(DRV,q.dest);if(mi>0.5&&!confirm('You are '+mi.toFixed(1)+' mi from the drop-off. Complete the trip anyway?'))return;}
-      clearTimer(D);D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});if(D.cloud){const cid=D.cloud;D.cloud=null;cloudRpc('complete_ride',cid);}saveStore();D.step='done';render();};
+      const endB=document.getElementById('end');
+      const finish=()=>{clearTimer(D);D.cloud=null;D.trips.push({id:q.id||'d'+Date.now(),ts:Date.now(),dest:Object.assign({},q.dest),mi:q.dest.mi,rc:q.rc,pay:q.pay});saveStore();D.step='done';render();};
+      if(!(D.cloud&&CLOUD.on)){finish();return;}
+      const cid=D.cloud;endB.disabled=true;endB.textContent='Completing…';
+      api('POST','rpc/complete_ride',{p_id:cid}).then(finish).catch(async e=>{
+        const st=await rideStatus(cid);if(st==='completed'){finish();return;}
+        endB.disabled=false;endB.textContent='Complete trip';showToast('Could not complete the trip',esc(errText(e))+' Please try again.',()=>{});});};
   }
   if(s==='done'){
     const rc=D.req.rc, bal=curBal();
