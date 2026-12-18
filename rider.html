@@ -1391,6 +1391,16 @@ async function cloudRequestRide(){   // the server works out the price from the 
     p_promo:(R.promo&&R.promoCode)?R.promoCode:null,p_payment:payOf(R.pay).label,p_airport_hint:!!d.airport,p_config_version:null});
   return Array.isArray(out)?out[0]:out;
 }
+async function resumeTrip(){   // a reload or closed app during a trip leaves the ride open on the server; bring the driver back to it
+  if(!CLOUD.on||!ACCT.driver.in||APP==='rider'||D.cloud)return false;
+  const rows=await api('GET',`rides?driver_id=eq.${CLOUD.uid}&status=not.in.(completed,cancelled,expired)&select=*&order=created_at.desc&limit=1`);
+  const r=rows&&rows[0];if(!r)return false;
+  clearTimer(D);D.req=reqFromRow(r);D.req.mine=null;D.cloud=r.id;D.on=true;
+  D.step=r.status==='in_progress'?'trip':'toPickup';
+  if(mode!=='driver')setMode('driver');else render();
+  showToast('You have an unfinished trip',esc((D.req.riderName||'A rider')+' to '+D.req.dest.name+'. Complete it or cancel it to take new requests.'),()=>{});
+  return true;
+}
 async function pullHistory(){
   const rows=await api('GET',`rides?or=(rider_id.eq.${CLOUD.uid},driver_id.eq.${CLOUD.uid})&select=*&order=created_at.desc&limit=100`);
   HIST.splice(0,HIST.length,...HIST.filter(x=>isUuid(x.id)));D.trips=D.trips.filter(x=>isUuid(x.id));   // real data replaces the example trips
@@ -1521,6 +1531,7 @@ async function cloudInit(){
     await pullConfig();
     await pullHistory();
     if(mode==='rider'&&ACCT.rider.in&&R.step==='home')render();
+    try{await resumeTrip();}catch(e){}
     setInterval(checkTips,6000);
     setInterval(pullConfig,45000);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)pullConfig();});
@@ -2061,6 +2072,7 @@ function renderDriver(){
         try{await api('POST','rpc/submit_quote',{p_ride:q.id,p_amount:v});}
         catch(e){const m=errText(e);
           if(/no longer|not close|not an approved|already has 3|price limit/i.test(m)){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();showToast('This request is gone',m,()=>{});return;}
+          if(/current trip/i.test(m)){try{if(await resumeTrip())return;}catch(x){}}
           showToast('Could not send your price',esc(m),()=>{});render();return;}
         D.skip=D.skip||[];if(!D.skip.includes(q.id))D.skip.push(q.id);
       }
