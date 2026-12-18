@@ -878,6 +878,9 @@ const RIDES = [
 ];
 /* Fees and the promo code. These are the starting values; the Rydino cloud sends the current ones (set on the admin page) as soon as the app connects. */
 const PRICING = {base:2.50, perMile:1.35, perMin:0.30, minTrip:4.00, bookingFee:2.00, insuranceRate:0.24, airportFee:3.00, setAside:0.20, promoCode:'RYDINO5', promoAmount:5, promoOn:true, quoteLow:0.70, quoteHigh:1.50};
+const MAX_QUOTES = 3;   // a ride takes at most 3 driver prices; the server enforces the same limit
+const RIDE_REQ = {eco:'Any 4-door car with 4 passenger seats', cmf:'Newer car with extra legroom', xl:'SUV or minivan with 6 passenger seats'};
+function rideTypeOf(a){return RIDES.find(r=>r.id===(a&&a.rideType))||null;}
 const DRIVERS = [
   {name:'Marcus T.', car:'Toyota Camry, silver', plate:'RDY 4821', rating:4.93},
 ];
@@ -1225,7 +1228,7 @@ const CARICON=`<svg class="cardot" viewBox="0 0 44 30" aria-hidden="true"><path 
 function header(sub){if((sub==='Rider'||sub==='Driver')&&ACCT[mode]&&ACCT[mode].in&&ACCT[mode].name)sub=esc(ACCT[mode].name.trim().split(/\s+/)[0]);return `<div class="bar"><span class="logo"><img class="lg-l" src="${LOGO}" alt="Rydino" width="107" height="20"><img class="lg-d" src="${LOGO_D}" alt="" width="107" height="20" aria-hidden="true"></span><span class="tag">${sub}</span></div>`;}
 function clearTimer(o){if(o.timer){clearInterval(o.timer);clearTimeout(o.timer);o.timer=null;}if(o.poll){clearInterval(o.poll);o.poll=null;}if(o.loc){clearInterval(o.loc);o.loc=null;}}
 
-function render(){ if(!ACCT[mode].in){renderAuth();return;} mode==='rider'?renderRider():renderDriver(); bindNav(); }
+function render(){ if(!ACCT[mode].in||(mode==='driver'&&!rideTypeOf(ACCT.driver))){renderAuth();return;} mode==='rider'?renderRider():renderDriver(); bindNav(); }
 
 const ADDRESS_BOOK=[
   {name:'1200 McKinney St',sub:'Downtown Houston, TX',x:244.5,y:69.5,mi:3.1},
@@ -1352,7 +1355,8 @@ let _pt=null;
 function cloudProfilesSoon(){if(!CLOUD.on)return;clearTimeout(_pt);_pt=setTimeout(()=>{
   ['rider','driver'].forEach(role=>{const a=ACCT[role];if(!a.in)return;const tb=role==='rider'?'riders':'drivers';
     api('POST',tb,{id:CLOUD.uid,name:a.name,phone:a.phone},'resolution=ignore-duplicates,return=minimal')   // create the row once
-      .then(()=>api('PATCH',tb+'?id=eq.'+CLOUD.uid,{name:a.name,phone:a.phone},'return=minimal')).catch(()=>{});});},600);}
+      .then(()=>api('PATCH',tb+'?id=eq.'+CLOUD.uid,{name:a.name,phone:a.phone},'return=minimal'))
+      .then(()=>role==='driver'&&rideTypeOf(a)?api('PATCH','drivers?id=eq.'+CLOUD.uid,{ride_type:rideTypeOf(a).name},'return=minimal'):null).catch(()=>{});});},600);}
 function destFromRow(r){const p=PLACES.find(x=>x.name===r.dest_name);if(p)return Object.assign({},p);
   return {name:r.dest_name,lat:r.dest_lat,lng:r.dest_lng,x:189.5,y:119.5,mi:+r.miles,airport:+r.airport_fee>0};}
 function reqFromRow(r){const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0,snapOf(r));
@@ -1553,10 +1557,12 @@ function fmtPhone(v){const d=v.replace(/\D/g,'').slice(0,10);
 function finishSignIn(role,phoneTxt){
   const ac=ACCT[role];if(phoneTxt)ac.phone=phoneTxt;
   if(!ac.name){A[role].step='name';A[role].err='';render();return;}
+  if(role==='driver'&&!rideTypeOf(ac)){A[role].step='rtype';A[role].err='';render();return;}
   ac.in=true;A[role]=freshA();saveStore();render();
 }
 function renderAuth(){
   const role=mode,a=A[role],rider=role==='rider',ac=ACCT[role],real=CLOUD.on&&!a.test;
+  if(!rider&&ac.in&&!rideTypeOf(ac))a.step='rtype';   // signed-in drivers from before ride types existed
   let inner='';
   if(a.step==='phone'){
     inner=`<div><h2 style="font-size:24px">${rider?'Get a ride in minutes':'Drive when you want'}</h2>
@@ -1577,6 +1583,14 @@ function renderAuth(){
       <button class="btn main" id="verify">Verify</button>
       <button class="btn ghost" id="resend">Send a new code</button>
       <button class="btn ghost" id="back">Change number</button>`;
+  }else if(a.step==='rtype'){
+    inner=`<div><h2 style="font-size:22px">Which Rydino will you drive?</h2>
+      <p class="muted" style="margin-top:6px">You will get requests for this ride type. You can change it later in Account.</p></div>
+      <div class="rides" role="group" aria-label="Ride type">${RIDES.map(r=>`<button class="ride" data-id="${r.id}" aria-pressed="${a.rt===r.id}">
+        <span class="grow"><span class="name">${r.name}</span><br><span class="muted">${RIDE_REQ[r.id]}</span></span>
+        <span class="price"><small>${r.seats} seats</small></span></button>`).join('')}</div>
+      <p class="err" id="err" role="alert">${esc(a.err)}</p>
+      <button class="btn main" id="rtdone">Finish</button>`;
   }else{
     inner=`<div><h2 style="font-size:22px">What should we call you?</h2>
       <p class="muted" style="margin-top:6px">${rider?'Your driver will see your first name.':'Riders will see your first name.'}</p></div>
@@ -1617,8 +1631,11 @@ function renderAuth(){
     $('resend').onclick=async()=>{if(!real){setErr('A new code was sent. Test mode: any 4 digits work.');return;}
       try{a.vtype=await sendCode(a.phone);setErr('A new code is on its way.');}catch(e){setErr(friendly(e));}};
     $('back').onclick=()=>{a.step='phone';a.err='';render();};
+  }else if(a.step==='rtype'){
+    phone.querySelectorAll('.ride').forEach(b=>b.onclick=()=>{a.rt=b.dataset.id;a.err='';render();});
+    $('rtdone').onclick=()=>{if(!a.rt){setErr('Choose a ride type.');return;}ac.rideType=a.rt;ac.in=true;A[role]=freshA();saveStore();render();};
   }else{
-    const nm=$('nm'),fin=()=>{const v=nm.value.trim();if(!v){setErr('Enter your first name.');return;}ac.name=v;ac.in=true;A[role]=freshA();saveStore();render();};
+    const nm=$('nm'),fin=()=>{const v=nm.value.trim();if(!v){setErr('Enter your first name.');return;}ac.name=v;if(!rider&&!rideTypeOf(ac)){a.step='rtype';a.err='';render();return;}ac.in=true;A[role]=freshA();saveStore();render();};
     $('done').onclick=fin;nm.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();fin();}};nm.focus();
   }
 }
@@ -1725,6 +1742,7 @@ function renderDriverTabs(){
           const sub=k===cur?'Builds up all month, sent at month end':p?'Paid '+new Date(p.paid_at||p.created_at).toLocaleDateString([],{month:'short',day:'numeric'}):'Waiting to be sent';
           return `<div class="arow" style="cursor:default"><span>${nm}<br><span class="muted">${sub}</span></span><b>${money(balFor(k))}</b></div>`;}).join('')+'</div>';})()}
       <div>
+        <div class="arow" style="cursor:default"><label for="rtsel">Ride type<br><span class="muted">${esc(RIDE_REQ[ac.rideType]||'')}</span></label><select id="rtsel" style="font:600 15px var(--body);background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px">${RIDES.map(r=>`<option value="${r.id}"${r.id===ac.rideType?' selected':''}>${r.name}</option>`).join('')}</select></div>
         <div class="arow" style="cursor:default"><span>Vehicle<br><span class="muted">Toyota Camry, silver · RDY 4821</span></span><span class="pill">Approved</span></div>
         <div class="arow" style="cursor:default"><span>Driver license</span><span class="pill">Verified</span></div>
         <div class="arow" style="cursor:default"><span>Insurance</span><span class="pill">Active</span></div>
@@ -1732,6 +1750,7 @@ function renderDriverTabs(){
       <p class="demo">Example status only. Real document checks come later.</p>
       <button class="btn ghost danger" id="out">Sign out</button>
     </div></div>`+navBar('driver','account');
+    document.getElementById('rtsel').onchange=e=>{ac.rideType=e.target.value;saveStore();renderDriver();showToast('Ride type changed','You will now get '+esc(rideTypeOf(ac).name)+' requests.',()=>{});};
     document.getElementById('acn').onchange=e=>{const v=e.target.value.trim();if(v){ac.name=v;saveStore();}renderDriver();};
     document.getElementById('out').onclick=()=>{if(CLOUD.phone)signOutAll();else{ac.in=false;D.step='offline';clearTimer(D);stopGps();saveStore();render();}};
   }
@@ -1813,8 +1832,8 @@ function renderRider(){
     const tk=R.req={};
     const goDemo=()=>{clearTimer(R);R.req=null;R.cloud=null;R.quote=null;R.step='pickup';R.eta=4;render();};
     const paintQuotes=list=>{
-      const el=document.getElementById('qlist');if(!el)return;R.quotes=list;
-      const sm=document.getElementById('smsg');if(sm&&list.length)sm.textContent=list.length===1?'1 driver sent a price. Tap it to book, or wait for more.':list.length+' drivers sent prices. Tap one to book.';
+      const el=document.getElementById('qlist');if(!el)return;list=list.slice(0,MAX_QUOTES);R.quotes=list;
+      const sm=document.getElementById('smsg');if(sm&&list.length)sm.textContent=list.length===1?'1 driver sent a price. Tap it to book, or wait for more.':list.length>=MAX_QUOTES?list.length+' drivers sent prices. That is the most you will get. Tap one to book.':list.length+' drivers sent prices. Tap one to book, or wait for one more.';
       const nt=document.getElementById('qnote');if(nt)nt.textContent=list.length&&R.promo?'Your promo '+R.promoCode+' takes '+amt(R.promo)+' off the price you choose.':'';
       if(!list.length){el.innerHTML='';return;}
       const minP=Math.min(...list.map(x=>+x.amount)),minE=Math.min(...list.map(x=>+x.eta_min));
@@ -2003,7 +2022,7 @@ function renderDriver(){
       D.poll=setInterval(async()=>{try{
         const since=new Date(Date.now()-120000).toISOString();
         const rows=await api('GET',`driver_open_requests?select=*&order=created_at.asc&limit=10`);
-        const r=rows.find(x=>!D.skip.includes(x.id));
+        const rt=rideTypeOf(ACCT.driver),r=rows.find(x=>!D.skip.includes(x.id)&&(x.my_quote!=null||(+x.quotes||0)<MAX_QUOTES)&&(!x.ride_type||!rt||x.ride_type===rt.name));
         if(r&&D.step==='online'){clearTimer(D);D.req=reqFromRow(r);D.step='request';render();}
       }catch(e){}},2500);}
   }
@@ -2041,13 +2060,15 @@ function renderDriver(){
       if(q.id&&CLOUD.on){
         try{await api('POST','rpc/submit_quote',{p_ride:q.id,p_amount:v});}
         catch(e){const m=errText(e);
-          if(/no longer|not close|not an approved/i.test(m)){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();showToast('This request is gone',m,()=>{});return;}
+          if(/no longer|not close|not an approved|already has 3|price limit/i.test(m)){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();showToast('This request is gone',m,()=>{});return;}
           showToast('Could not send your price',esc(m),()=>{});render();return;}
         D.skip=D.skip||[];if(!D.skip.includes(q.id))D.skip.push(q.id);
       }
       q.mine=v;D.step='quoted';render();};
     if(q.id&&CLOUD.on)D.poll=setInterval(async()=>{try{
       const rows=await api('GET',`driver_open_requests?id=eq.${q.id}&select=id,quotes`);
+      if(D.step==='request'&&D.req===q&&rows&&rows.length&&q.mine==null&&(+rows[0].quotes||0)>=MAX_QUOTES){clearTimer(D);D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();
+        showToast('This request is full','3 drivers already sent a price.',()=>{});return;}
       if(D.step==='request'&&D.req===q&&rows&&!rows.length){clearTimer(D);D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();
         showToast('This request is gone','The rider cancelled it, or booked another driver.',()=>{});notifyNative('Request closed','The rider cancelled it, or booked another driver.');}
     }catch(e){}},2000);
