@@ -922,7 +922,7 @@ function quoteBounds(sug,snap){   // lowest and highest price a driver may quote
   return {lo,hi:Math.max(Math.round(sug*PRICING.quoteHigh*100)/100,lo)};}
 function errText(e){const m=/"message":"([^"]+)"/.exec(String(e&&e.message||''));return m?m[1]:'Please try again.';}
 function snapOf(r){return {booking:r.booking_fee!=null?+r.booking_fee:null,insRate:r.insurance_rate!=null?+r.insurance_rate:null,kick:r.setaside!=null?+r.setaside:null};}
-function fare(mi,mult,air,toll){return breakdown(mi,mult,air,toll).total;}
+function fare(mi,mult,air,toll,mn){return breakdown(mi,mult,air,toll,mn).total;}
 function range(mi,mult,air,toll){const f=fare(mi,mult,air,toll);return [Math.floor(f*0.97),Math.ceil(f*1.05)];}
 
 /* ---------- real map (OpenStreetMap through Leaflet). Used only when Leaflet is loaded; otherwise the drawn map below is used. ---------- */
@@ -1366,7 +1366,7 @@ function reqFromRow(r){const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.t
   const toPickup=(pl&&GPS.lastAt)?Math.max(0.1,Math.round(havMi(DRV,pl)*1.25*10)/10):1.4;
   const sug=+r.trip_fare+ +r.airport_fee+(+r.toll||0),snap=snapOf(r),bd=quoteBounds(sug,snap);
   return {id:r.id,dest:destFromRow(r),pickup:r.pickup_name||'Midtown, Houston',pickupLat:pl&&pl.lat,pickupLng:pl&&pl.lng,toPickup,rc,pay:Math.round(rc.take*100)/100,riderName:r.rider_name||'Rider',
-    sug,snap,lo:r.q_lo!=null?+r.q_lo:bd.lo,hi:r.q_hi!=null?+r.q_hi:bd.hi,others:Math.max(0,(+r.quotes||0)-(r.my_quote!=null?1:0)),mine:r.my_quote!=null?+r.my_quote:null};}
+    sug,snap,air:+r.airport_fee||0,lo:r.q_lo!=null?+r.q_lo:bd.lo,hi:r.q_hi!=null?+r.q_hi:bd.hi,others:Math.max(0,(+r.quotes||0)-(r.my_quote!=null?1:0)),mine:r.my_quote!=null?+r.my_quote:null};}
 async function roadRoute(d){   // real driving miles and minutes from the pickup; null if the lookup fails
   if(!USE_OSM)return null;
   const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),6000);
@@ -1406,6 +1406,7 @@ async function cloudRequestRide(){   // the server works out the price from the 
   catch(e){if(d.min&&/PGRST202|could not find the function/i.test(String(e&&e.message)))out=await api('POST','rpc/request_ride',body);else throw e;}   // server not updated yet
   return Array.isArray(out)?out[0]:out;
 }
+function riderAirFee(){if(R.row&&R.row.airport_fee!=null)return +R.row.airport_fee;return R.dest&&R.dest.airport?PRICING.airportFee:0;}
 async function rideStatus(id){try{const x=await api('GET',`rides?id=eq.${id}&select=status`);return x&&x[0]?x[0].status:null;}catch(e){return null;}}
 async function resumeTrip(){   // a reload or closed app during a trip leaves the ride open on the server; bring the driver back to it
   if(!CLOUD.on||!ACCT.driver.in||APP==='rider'||D.cloud)return false;
@@ -1843,6 +1844,7 @@ function renderRider(){
             <span class="grow"><span class="name">${r.name}</span><br><span class="muted">${r.desc} · ${minsOf(d)} min</span></span>
             <span class="price"><small>${r.seats} seats</small></span></button>`}).join('')}</div>
         <button class="payrow" id="paybtn" aria-label="Change payment method">${pmIcon(payOf(R.pay))}<span class="grow"><b>${payOf(R.pay).label}</b>${R.promo?'<br><span class="muted">Promo '+R.promoCode+' applied</span>':''}</span><span class="muted">Change ›</span></button>
+        ${d.airport?`<div class="hist airfee"><span>Airport fee<br><span class="muted">Included in every driver's price</span></span><b>${money(PRICING.airportFee)}</b></div>`:''}
         <p class="muted" id="tollnote">Nearby drivers send you their best price and how far away they are. You pick the one you like. Each price is the full fare${d.airport?', airport fee included':''}. Tips are extra.</p>
         <button class="btn main" id="req"${(d.tollState==='loading'||d.routeState==='loading')?' disabled':''}>${d.routeState==='loading'?'Checking the route…':d.tollState==='loading'?'Checking tolls…':'Get prices for '+RIDES.find(r=>r.id===R.ride).name}</button>
       </div></div>`;
@@ -1869,7 +1871,7 @@ function renderRider(){
       const minP=Math.min(...list.map(x=>+x.amount)),minE=Math.min(...list.map(x=>+x.eta_min));
       el.innerHTML=list.map((x,i)=>`<button class="qcard" data-i="${i}" aria-label="${esc(x.driver_name)}, ${money(+x.amount)}, ${x.eta_min} minutes away. Book this driver">
         <div class="avatar">${initials(x.driver_name)}</div>
-        <span class="grow"><b>${esc(x.driver_name)}</b>${x.rating?' · ★ '+x.rating:' · New'}<br><span class="muted">${esc(x.vehicle||'Rydino car')}</span><br>${+x.amount===minP&&list.length>1?'<span class="qtag">Lowest price</span>':''}${+x.eta_min===minE&&list.length>1?'<span class="qtag">Closest</span>':''}</span>
+        <span class="grow"><b>${esc(x.driver_name)}</b>${x.rating?' · ★ '+x.rating:' · New'}<br><span class="muted">${esc(x.vehicle||'Rydino car')}</span>${riderAirFee()?`<span class="muted" style="display:block;font-size:12.5px">Includes ${money(riderAirFee())} airport fee</span>`:''}<br>${+x.amount===minP&&list.length>1?'<span class="qtag">Lowest price</span>':''}${+x.eta_min===minE&&list.length>1?'<span class="qtag">Closest</span>':''}</span>
         <span class="qp">${money(+x.amount)}<small>${x.eta_min} min away</small></span></button>`).join('');
       el.querySelectorAll('.qcard').forEach(b=>b.onclick=()=>chooseQuote(list[+b.dataset.i]));
     };
@@ -1909,7 +1911,7 @@ function renderRider(){
         if(R.req===tk){const m=document.getElementById('smsg');if(m)m.textContent=/outside|too many|distance/i.test(String(e&&e.message))?errText(e):'Could not reach the Rydino cloud. Using a demo driver.';R.timer=setTimeout(goDemo,1800);}});
       setTimeout(()=>{const b=document.getElementById('demo');if(b&&R.step==='searching'&&R.req===tk&&!(R.quotes&&R.quotes.length)){b.style.display='';const m=document.getElementById('smsg');if(m)m.textContent='No drivers have sent a price yet. We will keep looking.';}},15000);
     }else{
-      const f=fare(R.dest.mi,RIDES.find(r=>r.id===R.ride).mult,R.dest.airport,0),demo=[],add=(n,car,pl,k,eta,rt,at)=>setTimeout(()=>{if(R.step!=='searching'||R.req!==tk)return;
+      const f=fare(R.dest.mi,RIDES.find(r=>r.id===R.ride).mult,R.dest.airport,0,R.dest.min),demo=[],add=(n,car,pl,k,eta,rt,at)=>setTimeout(()=>{if(R.step!=='searching'||R.req!==tk)return;
         demo.push({quote_id:'demo'+n,driver_name:n,vehicle:car,plate:pl,amount:Math.round(f*k*100)/100,eta_min:eta,rating:rt});demo.sort((a,b)=>a.amount-b.amount);paintQuotes(demo.slice());},at);
       add('Marcus T.','Toyota Camry, silver','RDY 4821',1.0,3,4.93,1500);add('Tanya R.','Honda Accord, black','RDY 2207',0.92,6,4.88,3200);add('Luis P.','Nissan Altima, white','RDY 7715',1.08,2,4.97,4800);
     }
@@ -2047,7 +2049,7 @@ function renderDriver(){
       </div></div>${navBar('driver','home')}`;
     paintGps();
     document.getElementById('sw').onclick=()=>{clearTimer(D);if(!on)askNotifyOnce();D.step=on?'offline':'online';render();};
-    const demoReq=()=>{const p=PLACES[Math.floor(Math.random()*PLACES.length)];D.req={dest:p,pickup:'Montrose, Houston',toPickup:1.4+Math.round(Math.random()*20)/10,rc:driverReceipt(breakdown(p.mi,1,p.airport).total),pay:0,riderName:'Amira K.'};D.req.pay=Math.round(D.req.rc.take*100)/100;D.req.sug=D.req.rc.customer;D.req.snap=null;const bd=quoteBounds(D.req.sug,null);D.req.lo=bd.lo;D.req.hi=bd.hi;D.req.others=0;D.req.mine=null;D.step='request';render();};
+    const demoReq=()=>{const p=PLACES[Math.floor(Math.random()*PLACES.length)];D.req={dest:p,pickup:'Montrose, Houston',toPickup:1.4+Math.round(Math.random()*20)/10,rc:driverReceipt(breakdown(p.mi,1,p.airport).total),pay:0,riderName:'Amira K.'};D.req.pay=Math.round(D.req.rc.take*100)/100;D.req.sug=D.req.rc.customer;D.req.air=p.airport?PRICING.airportFee:0;D.req.snap=null;const bd=quoteBounds(D.req.sug,null);D.req.lo=bd.lo;D.req.hi=bd.hi;D.req.others=0;D.req.mine=null;D.step='request';render();};
     const dq=document.getElementById('demoreq');if(dq)dq.onclick=()=>{clearTimer(D);demoReq();};
     if(on&&!CLOUD.on)D.timer=setTimeout(demoReq,2500);
     if(on&&CLOUD.on){D.skip=D.skip||[];
@@ -2066,7 +2068,7 @@ function renderDriver(){
       <div class="map">${(q.id&&LIVE()&&q.pickupLat!=null)?liveMap({pickup:{lat:q.pickupLat,lng:q.pickupLng},dest:q.dest,fixedRoute:true,routeFrom:{lat:q.pickupLat,lng:q.pickupLng},target:q.dest,car:GPS.lastAt?{lat:DRV.lat,lng:DRV.lng}:null}):mapSVG({from:DRV,to:q.dest,showRoute:true})}</div>
       <div class="sheet" style="max-height:none;overflow-y:auto">
         <div class="row"><h2 class="grow">Send your price</h2><span class="pill warn" id="cd">60 s</span></div>
-        <p class="muted">${q.dest.mi} mi · ${minsOf(q.dest)} min · suggested ${money(q.sug)}${q.others?' · '+q.others+' other driver'+(q.others>1?'s':'')+' sent a price':''}</p>
+        <p class="muted">${q.dest.mi} mi · ${minsOf(q.dest)} min · suggested ${money(q.sug)}${q.air?' (includes '+money(q.air)+' airport fee)':''}${q.others?' · '+q.others+' other driver'+(q.others>1?'s':'')+' sent a price':''}</p>
         <div class="qbox"><button class="qstep" id="dn" aria-label="Lower your price by 50 cents">−</button><label class="qin">$<input id="qp" type="number" inputmode="decimal" step="0.5" value="${start.toFixed(2)}" aria-label="Your price in dollars"></label><button class="qstep" id="up" aria-label="Raise your price by 50 cents">+</button></div>
         <p class="muted center" id="qr">You can quote ${money(q.lo)} to ${money(q.hi)}</p>
         <div class="hist take"><span>You would take home</span><b id="qt"></b></div>
