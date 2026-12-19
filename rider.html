@@ -874,10 +874,10 @@ const PLACES = [
 const RIDES = [
   {id:'eco', name:'Rydino Go',      desc:'Everyday ride, 4 seats', mult:1.0, seats:4},
   {id:'cmf', name:'Rydino Comfort', desc:'Newer cars, extra room', mult:1.3, seats:4},
-  {id:'xl',  name:'Rydino XL',      desc:'Up to 6 riders',         mult:1.7, seats:6},
+  {id:'xl',  name:'Rydino XL',      desc:'Up to 6 riders',         get mult(){return PRICING.xlMult;}, seats:6},
 ];
 /* Fees and the promo code. These are the starting values; the Rydino cloud sends the current ones (set on the admin page) as soon as the app connects. */
-const PRICING = {base:2.50, perMile:1.35, perMin:0.30, minTrip:4.00, bookingFee:2.00, insuranceRate:0.24, airportFee:3.00, setAside:0.20, promoCode:'RYDINO5', promoAmount:5, promoOn:true, quoteLow:0.70, quoteHigh:1.50};
+const PRICING = {base:2.50, perMile:1.35, perMin:0.30, minTrip:4.00, bookingFee:2.00, insuranceRate:0.24, airportFee:3.00, setAside:0.20, promoCode:'RYDINO5', promoAmount:5, promoOn:true, quoteLow:0.70, quoteHigh:1.50, longMiles:20, longPerMile:0.90, xlMult:1.3};
 const MAX_QUOTES = 3;   // a ride takes at most 3 driver prices; the server enforces the same limit
 const RIDE_REQ = {eco:'Any 4-door car with 4 passenger seats', cmf:'Newer car with extra legroom', xl:'SUV or minivan with 6 passenger seats'};
 function rideTypeOf(a){return RIDES.find(r=>r.id===(a&&a.rideType))||null;}
@@ -894,8 +894,9 @@ const amt = n => Number.isInteger(+n)?'$'+(+n):'$'+(+n).toFixed(2);
 const money = n => '$'+n.toFixed(2);
 function mins(mi){return Math.max(4,Math.round(mi*2.7+3));}   // fallback when the road route is unknown
 function minsOf(d){return d&&d.min?d.min:mins(d.mi);}
+function distCharge(mi){const L=PRICING.longMiles;return PRICING.perMile*Math.min(mi,L)+PRICING.longPerMile*Math.max(0,mi-L);}   // miles past longMiles cost less
 function breakdown(mi,mult,air,toll,mn){
-  const trip=Math.round(Math.max(PRICING.minTrip,(PRICING.base+PRICING.perMile*mi+PRICING.perMin*(mn!=null?mn:mins(mi)))*mult)*100)/100;
+  const trip=Math.round(Math.max(PRICING.minTrip,(PRICING.base+distCharge(mi)+PRICING.perMin*(mn!=null?mn:mins(mi)))*mult)*100)/100;
   const airport=air?PRICING.airportFee:0;   // rider pays one all-in fare; Rydino fees come out of the driver's share
   const tl=toll>0?Math.round(toll*100)/100:0;   // estimated tolls: the rider pays them, the driver gets them in full
   return {trip,airport,toll:tl,total:trip+airport+tl};
@@ -1514,7 +1515,7 @@ async function checkTips(){
 }
 /* ---------- settings from the admin page (fees, promo code) ---------- */
 const CFG={ver:null};
-const CFG_KEYS=['base','perMile','perMin','minTrip','bookingFee','insuranceRate','airportFee','setAside','promoCode','promoAmount','promoOn','quoteLow','quoteHigh'];
+const CFG_KEYS=['longMiles','longPerMile','xlMult','base','perMile','perMin','minTrip','bookingFee','insuranceRate','airportFee','setAside','promoCode','promoAmount','promoOn','quoteLow','quoteHigh'];
 let _cfgBusy=false;
 async function pullConfig(force){
   if(!CLOUD.on||_cfgBusy)return;_cfgBusy=true;
