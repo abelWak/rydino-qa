@@ -226,11 +226,12 @@ const PCK='rydino_admin_pricecheck';
 let PC={rows:[],margin:10,draft:{}};
 try{const x=JSON.parse(localStorage.getItem(PCK)||'null');if(x){PC.rows=x.rows||[];PC.margin=x.margin!=null?x.margin:10;}}catch(e){}
 function pcSave(){try{localStorage.setItem(PCK,JSON.stringify({rows:PC.rows,margin:PC.margin}));}catch(e){}}
-const MULT={'Rydino Go':1,'Rydino Comfort':1.3,'Rydino XL':1.7};
+const MULT={'Rydino Go':1,'Rydino Comfort':1.3,'Rydino XL':1.3};
 const hav=(a,b)=>{const t=Math.PI/180,x=Math.sin((b.lat-a.lat)*t/2)**2+Math.cos(a.lat*t)*Math.cos(b.lat*t)*Math.sin((b.lng-a.lng)*t/2)**2;return 3958.8*2*Math.asin(Math.sqrt(x));};
 const appMins=mi=>Math.max(4,Math.round(mi*2.7+3));   // the same time estimate the app and the database use
-function pcFare(c,mi,mult,air,rate){const r=Object.assign({},c,rate||{});
-  const trip=Math.round(Math.max(r.minTrip,(r.base+r.perMile*mi+r.perMin*appMins(mi))*mult)*100)/100;return Math.round((trip+(air?r.airportFee:0))*100)/100;}
+function pcFare(c,mi,mult,air,rate,mn){const r=Object.assign({longMiles:20,longPerMile:0.90},c,rate||{});   // same formula as the app and the database
+  const dist=r.perMile*Math.min(mi,r.longMiles)+r.longPerMile*Math.max(0,mi-r.longMiles),m=mn?Math.max(4,Math.round(mn)):appMins(mi);
+  const trip=Math.round(Math.max(r.minTrip,(r.base+dist+r.perMin*m)*mult)*100)/100;return Math.round((trip+(air?r.airportFee:0))*100)/100;}
 async function pcGeo(q){const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q='+encodeURIComponent(q),{headers:{Accept:'application/json'}});
   if(!r.ok)throw new Error('address lookup failed');const j=await r.json();return j[0]?{lat:+j[0].lat,lng:+j[0].lon,name:String(j[0].display_name||q)}:null;}
 async function pcRoute(a,b){const r=await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=false`);
@@ -256,12 +257,12 @@ function pcOut(){
   if(!PC.rows.length)return '<div class="card"><div class="empty">No trips yet. Add the first one above.</div></div>';
   let worst=0,maxPm=Infinity,over=0;
   const rows=PC.rows.map((r,i)=>{
-    const f=pcFare(c,r.mi,MULT[r.type]||1,r.air),comps=[r.uber,r.lyft].filter(x=>x>0),low=Math.min(...comps);
+    const f=pcFare(c,r.mi,MULT[r.type]||1,r.air,null,r.min),comps=[r.uber,r.lyft].filter(x=>x>0),low=Math.min(...comps);
     const diff=(f/low-1)*100,target=low*(1-m);
     if(f>target)worst=Math.max(worst,1-target/f);
     if(f>low)over++;
-    const mult=MULT[r.type]||1,pm=((target-(r.air?c.airportFee:0))/mult-c.base-c.perMin*appMins(r.mi))/r.mi;maxPm=Math.min(maxPm,pm);
-    const am=appMins(r.mi),slow=r.min&&am>r.min*1.25;
+    const mult=MULT[r.type]||1,pm=((target-(r.air?c.airportFee:0))/mult-c.base-c.perMin*(r.min?Math.max(4,Math.round(r.min)):appMins(r.mi)))/r.mi;maxPm=Math.min(maxPm,pm);
+    const am=appMins(r.mi),slow=false;   // the app now prices with the real drive time
     return '<div class="row"><div class="l"><b>'+esc(r.from)+' → '+esc(r.to)+'</b>'
       +'<div class="mut">'+esc(r.mi.toFixed(1))+' mi'+(r.min?' · drive about '+esc(Math.round(r.min))+' min':'')+' · '+esc(r.type)+(r.air?' · airport':'')+(r.when?' · '+esc(r.when):'')+'</div>'
       +'<div class="mut">Uber '+(r.uber>0?money(r.uber):'—')+' · Lyft '+(r.lyft>0?money(r.lyft):'—')+'</div>'
@@ -283,7 +284,7 @@ function bindPc(){
     $('pc_out').querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{PC.rows.splice(+b.dataset.del,1);pcSave();draw();});
     const cv=$('pc_csv');if(cv)cv.onclick=()=>{const hd=['From','To','Miles','Drive min','Type','Airport','When','Uber','Lyft','Rydino now'];
       const q=x=>{x=String(x==null?'':x);if(/^[=+\-@]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};
-      const csv=[hd].concat(PC.rows.map(r=>[r.from,r.to,r.mi,r.min||'',r.type,r.air?'yes':'no',r.when||'',r.uber||'',r.lyft||'',pcFare(D.cfg,r.mi,MULT[r.type]||1,r.air)])).map(a=>a.map(q).join(',')).join('\n');
+      const csv=[hd].concat(PC.rows.map(r=>[r.from,r.to,r.mi,r.min||'',r.type,r.air?'yes':'no',r.when||'',r.uber||'',r.lyft||'',pcFare(D.cfg,r.mi,MULT[r.type]||1,r.air,null,r.min)])).map(a=>a.map(q).join(',')).join('\n');
       const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='rydino-price-check.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};};
   const ids=['pc_from','pc_to','pc_mi','pc_min','pc_uber','pc_lyft','pc_when','pc_type'];
   ids.forEach(id=>{$(id).oninput=$(id).onchange=()=>{PC.draft[id]=$(id).value;};});
