@@ -103,15 +103,16 @@ async function api(method,path,body){
 async function load(){
   $('view').innerHTML='<div class="empty">Loading…</div>';
   try{
-    const [rides,drivers,riders,earn,bal,cfgRow,hist]=await Promise.all([
+    const [rides,drivers,riders,earn,bal,cfgRow,hist,wait]=await Promise.all([
       api('GET','rides?select=*&order=created_at.desc&limit=1000'),
       api('GET','drivers?select=*&order=created_at.desc'),
       api('GET','riders?select=id,name,phone'),
       api('GET','ride_earnings?select=ride_id,take'),
       api('POST','rpc/admin_balances',{}),
       api('GET','app_config?select=cfg,version&id=eq.1').catch(()=>null),
-      api('GET','config_history?select=*&order=at.desc&limit=15').catch(()=>[])]);
-    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?Object.assign({quoteLow:0.7,quoteHigh:1.5,iahFee:3,houFee:2.75,xlMult:1.3,longMiles:20,longPerMile:0.9},cfgRow[0].cfg):null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[]};
+      api('GET','config_history?select=*&order=at.desc&limit=15').catch(()=>[]),
+      api('GET','waitlist?select=*&order=created_at.desc&limit=2000').catch(()=>null)]);
+    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?Object.assign({quoteLow:0.7,quoteHigh:1.5,iahFee:3,houFee:2.75,xlMult:1.3,longMiles:20,longPerMile:0.9},cfgRow[0].cfg):null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[],wait};
     render();
   }catch(e){
     if(/not allowed/i.test(e.message)||/permission denied/i.test(e.message)){signOut('This account is not an admin.');return;}
@@ -121,7 +122,7 @@ async function load(){
 function tabs(){
   const pend=D.drivers.filter(d=>d.status==='pending').length;
   const unpaid=D.bal.filter(b=>b.status!=='paid').length;
-  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['check','Price check'],['airports','Airport fees'],['settings','Settings']];
+  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['check','Price check'],['airports','Airport fees'],['waitlist','Waitlist'+(D.wait&&D.wait.length?' ('+D.wait.length+')':'')],['settings','Settings']];
   $('tabs').innerHTML=T.map(([k,l])=>'<button class="tab'+(k===TAB?' on':'')+'" data-t="'+k+'">'+esc(l)+'</button>').join('');
   $('tabs').querySelectorAll('.tab').forEach(b=>b.onclick=()=>{TAB=b.dataset.t;render();});
 }
@@ -134,6 +135,7 @@ function render(){
   else if(TAB==='payouts'){v.innerHTML=payHtml();bindPay();}
   else if(TAB==='check'){v.innerHTML=pcHtml();bindPc();}
   else if(TAB==='airports'){v.innerHTML=apHtml();bindAp();}
+  else if(TAB==='waitlist'){v.innerHTML=wlHtml();bindWl();}
   else {v.innerHTML=setHtml();bindSet();}
 }
 function ovHtml(){
@@ -210,6 +212,21 @@ function bindAp(){const b=$('apcsv');if(!b)return;b.onclick=()=>{
   const q=x=>{x=String(x==null?'':x);if(/^[=+\-@]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};
   const csv=[['Month','Airport','Pickups','Drop-offs','Fees owed']].concat(apRows().map(o=>[o.mon,o.code,o.pick,o.drop,o.fees.toFixed(2)])).map(a=>a.map(q).join(',')).join('\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='rydino-airport-fees.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};}
+/* ---------- waitlist: people outside the Houston area who left their email ---------- */
+function wlHtml(){
+  if(D.wait==null)return '<div class="card"><b>The waitlist is not set up yet.</b><div class="mut">Run waitlist.sql in Supabase, then press Refresh.</div></div>';
+  if(!D.wait.length)return '<div class="card empty">Nobody has joined the waitlist yet. People outside the Houston area are asked for their email when they open the app.</div>';
+  const city=w=>{const p=String(w.place||'').split(',').map(x=>x.trim()).filter(Boolean);return p.length?p[p.length-1]:'Unknown place';};
+  const by={};D.wait.forEach(w=>{const k=city(w);const o=by[k]||(by[k]={k,riders:0,drivers:0});o[w.role==='driver'?'drivers':'riders']++;});
+  const top=Object.values(by).sort((a,b)=>(b.riders+b.drivers)-(a.riders+a.drivers)).slice(0,8);
+  return '<div class="card"><b>Where people are asking for Rydino</b>'+top.map(o=>'<div class="row"><div class="l">'+esc(o.k)+'</div><div class="r">'+o.riders+' rider'+(o.riders===1?'':'s')+' · '+o.drivers+' driver'+(o.drivers===1?'':'s')+'</div></div>').join('')+'</div>'
+   +'<div class="card"><div class="row" style="border:0;padding-top:0"><div class="l"><b>Waitlist</b><div class="mut">'+D.wait.length+' people. Email them when you launch in their area.</div></div>'
+   +'<div class="r"><button class="btn ghost sm" id="wlcsv">Download CSV</button></div></div>'
+   +D.wait.map(w=>'<div class="row"><div class="l"><b>'+esc(w.email)+'</b>'+(w.name?' · '+esc(w.name):'')+'<div class="mut">'+esc(w.role==='driver'?'Driver':'Rider')+' · '+esc(w.place||'Unknown place')+(w.miles_from_houston!=null?' · '+esc(Math.round(w.miles_from_houston))+' mi from Houston':'')+'</div></div><div class="r mut">'+esc(fdate(w.created_at))+'</div></div>').join('')+'</div>';}
+function bindWl(){const b=$('wlcsv');if(!b)return;b.onclick=()=>{
+  const q=x=>{x=String(x==null?'':x);if(/^[=+\-@]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};
+  const csv=[['Joined','Email','Name','Role','Place','Latitude','Longitude','Miles from Houston']].concat(D.wait.map(w=>[w.created_at,w.email,w.name,w.role,w.place,w.lat,w.lng,w.miles_from_houston])).map(a=>a.map(q).join(',')).join('\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='rydino-waitlist.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};}
 function curMonth(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
 function payHtml(){
   if(!D.bal.length)return '<div class="card empty">No completed trips yet, so no balances.</div>';

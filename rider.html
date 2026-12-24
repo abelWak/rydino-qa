@@ -770,6 +770,9 @@ p{margin:0}
 .ride{display:flex;align-items:center;gap:12px;border:2px solid var(--line);border-radius:14px;padding:12px;background:transparent;color:var(--ink);text-align:left;font:inherit;cursor:pointer;width:100%}
 .ride[aria-pressed="true"]{border-color:var(--brand);background:color-mix(in srgb,var(--brand) 7%,transparent)}
 .ride .name{font-weight:600}
+.wl-back{position:fixed;inset:0;background:rgba(10,18,35,.55);display:flex;align-items:flex-end;justify-content:center;z-index:9999;padding:16px}
+.wl{background:var(--surface);color:var(--ink);border-radius:18px;max-width:400px;width:100%;padding:20px;display:flex;flex-direction:column;gap:12px;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+.wl h2{margin:0;font-size:21px}.wl input{border:0;background:transparent;color:var(--ink);font:500 16px var(--body);min-width:0;flex:1}
 .ride .price{font:700 16px var(--display);font-variant-numeric:tabular-nums;text-align:right}
 .ride .price small{display:block;font:400 11.5px var(--body);color:var(--muted)}
 .qcard{display:flex;align-items:center;gap:10px;width:100%;border:2px solid var(--line);border-radius:14px;padding:10px 12px;background:transparent;color:var(--ink);text-align:left;font:inherit;cursor:pointer;margin-top:8px}
@@ -934,7 +937,8 @@ function havMi(a,b){const R=3958.8,t=Math.PI/180,dl=(b.lat-a.lat)*t,dg=(b.lng-a.
 if(USE_OSM){PLACES.forEach(p=>{p.mi=Math.max(1.2,Math.round(havMi(PICKUP,p)*1.25*10)/10);});}
 /* ---------- real location (only in the deployed apps once connected to the cloud; the preview and offline demo keep the simulation) ---------- */
 const LIVE=()=>USE_OSM&&CLOUD.on;
-const inBox=(lat,lng)=>lat>=25&&lat<=37&&lng>=-107&&lng<=-93;
+const SERVICE={name:'Houston',lat:29.7604,lng:-95.3698,radiusMi:50};   // where Rydino operates: 50 miles from downtown Houston
+const inBox=(lat,lng)=>havMi({lat,lng},SERVICE)<=SERVICE.radiusMi;
 function etaMin(mi){return Math.max(1,Math.round(mi*1.3/0.45));}   // about 20 mph door to door in town
 function navUrl(lat,lng){return 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination='+lat+','+lng;}
 function getFix(hi){return new Promise((ok,no)=>{if(!navigator.geolocation)return no({code:0});navigator.geolocation.getCurrentPosition(ok,no,{enableHighAccuracy:!!hi,timeout:15000,maximumAge:hi?5000:30000});});}
@@ -952,9 +956,9 @@ function pickupHtml(){
   if(g==='ok'||g==='test')return esc(PICKUP.name)+' <span class="muted">('+(g==='test'?'test location':'current location')+')</span><br>'+btn('relocate','Update my location');
   if(g==='asking'||g==='idle')return '<span class="muted">Finding your location…</span>';
   const why=g==='denied'?'Location is turned off for Rydino. Allow it in your browser settings, then try again.':g==='outside'?'You are outside the Houston area we cover.':'We could not find your location.';
-  return '<span class="muted">'+why+'</span><br>'+(g==='outside'?'':btn('relocate','Try again'))+btn('testloc','Use test location (QA only)');
+  return '<span class="muted">'+why+'</span><br>'+(g==='outside'?btn('wlopen','Tell me when Rydino comes here'):btn('relocate','Try again'))+btn('testloc','Use test location (QA only)');
 }
-function bindPickup(){const a=document.getElementById('relocate');if(a)a.onclick=()=>locateRider();const t=document.getElementById('testloc');if(t)t.onclick=useTestPickup;}
+function bindPickup(){const a=document.getElementById('relocate');if(a)a.onclick=()=>locateRider();const w=document.getElementById('wlopen');if(w&&GEO.out)w.onclick=()=>showOutside('rider',GEO.out.lat,GEO.out.lng,true);const t=document.getElementById('testloc');if(t)t.onclick=useTestPickup;}
 function paintPickup(){const el=document.getElementById('pk');if(el){el.innerHTML=pickupHtml();bindPickup();}}
 function afterGeo(){
   if(!(mode==='rider'&&ACCT.rider.in&&R.step==='home'))return;
@@ -966,7 +970,7 @@ async function locateRider(silent){
   if(!silent){GEO.state='asking';paintPickup();}
   try{
     const f=await getFix(true),lat=f.coords.latitude,lng=f.coords.longitude;
-    if(!inBox(lat,lng))GEO.state='outside';
+    if(!inBox(lat,lng)){GEO.state='outside';GEO.out={lat,lng};reverseName(lat,lng).then(nm=>{GEO.out.place=nm;}).catch(()=>{});showOutside('rider',lat,lng);}
     else{Object.assign(PICKUP,{lat,lng,name:'Current location'});reMiles();GEO.state='ok';GEO.at=Date.now();
       const nm=await reverseName(lat,lng);if(nm)PICKUP.name=nm;}
   }catch(e){if(!silent||GEO.state!=='ok')GEO.state=(e&&e.code===1)?'denied':'error';}
@@ -1011,17 +1015,61 @@ const GPS={w:null,state:'idle',sentAt:0,lastAt:0,test:null,wake:null};
 async function wakeOn(){try{if('wakeLock' in navigator&&!GPS.wake){GPS.wake=await navigator.wakeLock.request('screen');GPS.wake.addEventListener('release',()=>{GPS.wake=null;});}}catch(e){}}
 function wakeOff(){try{if(GPS.wake){GPS.wake.release();GPS.wake=null;}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(GPS.w!=null||GPS.test))wakeOn();});
+/* ---------- outside the service area: notice + email signup (saved to the waitlist table) ---------- */
+const WL_KEY='rydino_waitlist_';
+function showOutside(role,lat,lng,force){
+  if(document.querySelector('.wl-back'))return;
+  let done=null;try{done=localStorage.getItem(WL_KEY+role);}catch(e){}
+  if(!force&&(done||sessionStorage.getItem(WL_KEY+role+'_seen')))return;   // ask once per visit, never again after they sign up
+  try{sessionStorage.setItem(WL_KEY+role+'_seen','1');}catch(e){}
+  const who=role==='driver'?'drive with Rydino':'ride with Rydino',ac=ACCT[role]||{};
+  const back=document.createElement('div');back.className='wl-back';back.setAttribute('role','dialog');back.setAttribute('aria-modal','true');back.setAttribute('aria-labelledby','wlh');
+  back.innerHTML=`<div class="wl"><h2 id="wlh">Rydino isn't in your area yet</h2>
+    <p class="muted" style="margin:0">We only operate in the ${SERVICE.name} area right now, so you can't ${who} where you are. Leave your email and we'll let you know when we launch near you.</p>
+    ${done?`<p class="muted" style="margin:0"><b>You're on the list</b> (${esc(done)}). We'll email you when we launch near you.</p>`:`
+    <label class="field" for="wlem"><input id="wlem" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" aria-label="Email address"></label>
+    <label class="field" for="wlnm"><input id="wlnm" type="text" autocomplete="given-name" placeholder="First name (optional)" maxlength="40" value="${esc(ac.name||'')}" aria-label="First name"></label>
+    <p class="err" id="wlerr" role="alert"></p>
+    <button class="btn main" id="wlgo">Notify me</button>
+    <p class="demo" style="margin:0">We save your email and approximate location to plan where to launch next. We won't share them.</p>`}
+    <button class="btn ghost" id="wlno">${done?'Close':'Not now'}</button></div>`;
+  document.body.appendChild(back);
+  const close=()=>back.remove();
+  back.querySelector('#wlno').onclick=close;back.onclick=e=>{if(e.target===back)close();};
+  back.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
+  const go=back.querySelector('#wlgo');if(!go){back.querySelector('#wlno').focus();return;}
+  const em=back.querySelector('#wlem'),err=back.querySelector('#wlerr');em.focus();
+  const submit=async()=>{
+    const email=em.value.trim(),name=back.querySelector('#wlnm').value.trim();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)){err.textContent='Enter a valid email address.';return;}
+    if(!CLOUD.on){err.textContent='We could not save this right now. Please try again in a moment.';return;}
+    go.disabled=true;go.textContent='Saving…';err.textContent='';
+    try{const out=(role==='driver'?GPS.out:GEO.out)||{};
+      await api('POST','rpc/join_waitlist',{p_email:email,p_name:name||null,p_role:role,p_lat:lat,p_lng:lng,p_place:out.place||null});
+      try{localStorage.setItem(WL_KEY+role,email);}catch(e){}
+      back.querySelector('.wl').innerHTML=`<h2>Thanks, you're on the list</h2><p class="muted" style="margin:0">We'll email ${esc(email)} when Rydino launches near you.</p><button class="btn main" id="wlok">Done</button>`;
+      const ok=back.querySelector('#wlok');ok.onclick=close;ok.focus();
+    }catch(e){go.disabled=false;go.textContent='Notify me';err.textContent=/rate|too many/i.test(String(e&&e.message))?'Too many tries. Please wait a little and try again.':'We could not save this right now. Please try again.';}
+  };
+  go.onclick=submit;em.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();submit();}};
+}
 function paintGps(){
   const el=document.getElementById('gpsn');if(!el)return;const g=GPS.state;
   if(g==='ok')el.textContent='Location is on. Riders only see where you are during a trip. Keep this screen open while you drive.';
   else if(g==='test')el.textContent='Using a test location (QA only).';
   else if(g==='asking'||g==='idle')el.textContent='Finding your location…';
+  else if(g==='outside'){el.innerHTML='You are outside the Houston area we cover, so you cannot take requests here.<br><button class="btn ghost" id="wlopen" style="width:auto;padding:6px 12px;margin:6px 6px 0 0">Tell me when Rydino comes here</button><button class="btn ghost" id="gtest" style="width:auto;padding:6px 12px;margin-top:6px">Use test location (QA only)</button>';
+    const w=document.getElementById('wlopen');if(w&&GPS.out)w.onclick=()=>showOutside('driver',GPS.out.lat,GPS.out.lng,true);const b=document.getElementById('gtest');if(b)b.onclick=useTestGps;}
   else{el.innerHTML=(g==='denied'?'Location is turned off for Rydino. Allow it in your browser settings to get ride requests.':g==='unsupported'?'This device cannot share its location.':'We could not get your location.')
     +'<br><button class="btn ghost" id="gtest" style="width:auto;padding:6px 12px;margin-top:6px">Use test location (QA only)</button>';
     const b=document.getElementById('gtest');if(b)b.onclick=useTestGps;}
 }
 function onPos(p){
   if(p.coords.accuracy>2000)return;   // ignore very rough fixes
+  if(!inBox(p.coords.latitude,p.coords.longitude)){const la=p.coords.latitude,ln=p.coords.longitude;
+    stopGps();GPS.state='outside';GPS.out={lat:la,lng:ln};reverseName(la,ln).then(nm=>{GPS.out.place=nm;}).catch(()=>{});
+    if(D.step==='online'){clearTimer(D);D.step='offline';render();}paintGps();showOutside('driver',la,ln);
+    if(!document.querySelector('.wl-back'))showToast('Outside our area','Rydino only operates in the Houston area, so you cannot go online here.');return;}
   GPS.state='ok';GPS.lastAt=Date.now();Object.assign(DRV,{lat:p.coords.latitude,lng:p.coords.longitude,heading:p.coords.heading});gpsTick();paintGps();
 }
 function gpsTick(){
