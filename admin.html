@@ -103,7 +103,7 @@ async function api(method,path,body){
 async function load(){
   $('view').innerHTML='<div class="empty">Loading…</div>';
   try{
-    const [rides,drivers,riders,earn,bal,cfgRow,hist,wait]=await Promise.all([
+    const [rides,drivers,riders,earn,bal,cfgRow,hist,wait,docs,reps]=await Promise.all([
       api('GET','rides?select=*&order=created_at.desc&limit=1000'),
       api('GET','drivers?select=*&order=created_at.desc'),
       api('GET','riders?select=id,name,phone'),
@@ -111,8 +111,10 @@ async function load(){
       api('POST','rpc/admin_balances',{}),
       api('GET','app_config?select=cfg,version&id=eq.1').catch(()=>null),
       api('GET','config_history?select=*&order=at.desc&limit=15').catch(()=>[]),
-      api('GET','waitlist?select=*&order=created_at.desc&limit=2000').catch(()=>null)]);
-    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?Object.assign({quoteLow:0.7,quoteHigh:1.5,iahFee:3,houFee:2.75,xlMult:1.3,longMiles:20,longPerMile:0.9},cfgRow[0].cfg):null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[],wait};
+      api('GET','waitlist?select=*&order=created_at.desc&limit=2000').catch(()=>null),
+      api('GET','driver_documents?select=*').catch(()=>null),
+      api('GET','safety_reports?select=*&order=created_at.desc&limit=500').catch(()=>null)]);
+    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?Object.assign({quoteLow:0.7,quoteHigh:1.5,iahFee:3,houFee:2.75,xlMult:1.3,longMiles:20,longPerMile:0.9,requireDocs:true,supportEmail:'',supportPhone:''},cfgRow[0].cfg):null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[],wait,docs,reps};
     render();
   }catch(e){
     if(/not allowed/i.test(e.message)||/permission denied/i.test(e.message)){signOut('This account is not an admin.');return;}
@@ -122,7 +124,7 @@ async function load(){
 function tabs(){
   const pend=D.drivers.filter(d=>d.status==='pending').length;
   const unpaid=D.bal.filter(b=>b.status!=='paid').length;
-  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['check','Price check'],['airports','Airport fees'],['waitlist','Waitlist'+(D.wait&&D.wait.length?' ('+D.wait.length+')':'')],['settings','Settings']];
+  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['check','Price check'],['airports','Airport fees'],['safety','Safety'+(D.reps&&D.reps.filter(r=>r.status==='open').length?' ('+D.reps.filter(r=>r.status==='open').length+' open)':'')],['waitlist','Waitlist'+(D.wait&&D.wait.length?' ('+D.wait.length+')':'')],['settings','Settings']];
   $('tabs').innerHTML=T.map(([k,l])=>'<button class="tab'+(k===TAB?' on':'')+'" data-t="'+k+'">'+esc(l)+'</button>').join('');
   $('tabs').querySelectorAll('.tab').forEach(b=>b.onclick=()=>{TAB=b.dataset.t;render();});
 }
@@ -136,6 +138,7 @@ function render(){
   else if(TAB==='check'){v.innerHTML=pcHtml();bindPc();}
   else if(TAB==='airports'){v.innerHTML=apHtml();bindAp();}
   else if(TAB==='waitlist'){v.innerHTML=wlHtml();bindWl();}
+  else if(TAB==='safety'){v.innerHTML=sfHtml();bindSf();}
   else {v.innerHTML=setHtml();bindSet();}
 }
 function ovHtml(){
@@ -147,7 +150,7 @@ function ovHtml(){
   const recent=D.rides.slice(0,5);
   return '<div class="stats">'
    +st('Completed trips',done.length)+st('Total booked',money(gross))+st('Tips paid by riders',money(tips))
-   +st('Owed to drivers (unpaid)',money(owed))+st('Trips in progress',open)+st('Drivers waiting for approval',pend)
+   +st('Owed to drivers (unpaid)',money(owed))+st('Trips in progress',open)+st('Drivers waiting for approval',pend)+(D.reps?st('Open safety reports',D.reps.filter(r=>r.status==='open').length):'')
    +st('Riders',D.riders.length)+st('Drivers',D.drivers.length)+'</div>'
    +'<div class="card"><b>Latest trips</b>'+(recent.length?recent.map(tripRow).join(''):'<div class="empty">No trips yet.</div>')+'</div>';
 }
@@ -177,13 +180,19 @@ function drvHtml(){
   const L=[...D.drivers].sort((a,b)=>(order[a.status]-order[b.status])||String(a.name).localeCompare(String(b.name)));
   return '<div class="card">'+L.map(d=>{
     const n=D.rides.filter(r=>r.driver_id===d.id&&r.status==='completed').length;
-    const btns=(d.status!=='approved'?'<button class="btn sm" data-id="'+esc(d.id)+'" data-s="approved">Approve</button> ':'')
+    const miss=drvMissing(d),need=D.cfg&&D.cfg.requireDocs!==false&&D.docs!=null;
+    const btns='<button class="btn sm ghost" data-rev="'+esc(d.id)+'">'+(REV===d.id?'Hide':'Review')+'</button> '
+      +(d.status!=='approved'?'<button class="btn sm" data-id="'+esc(d.id)+'" data-s="approved"'+(need&&miss.length?' disabled title="'+esc('Missing: '+miss.join(', '))+'"':'')+'>Approve</button> ':'')
       +(d.status!=='suspended'?'<button class="btn sm bad" data-id="'+esc(d.id)+'" data-s="suspended">Suspend</button>':'');
     return '<div class="row"><div class="l"><b>'+esc(d.name||'Unnamed driver')+'</b> <span class="pill '+esc(d.status)+'">'+esc(d.status)+'</span>'
-     +'<div class="mut">'+esc([d.vehicle,d.plate,d.phone].filter(Boolean).join(' · ')||'No vehicle details')+' · '+n+' completed trip'+(n===1?'':'s')+' · joined '+esc(fdate(d.created_at))+'</div></div>'
-     +'<div class="r">'+btns+'</div></div>';}).join('')+'</div>';
+     +'<div class="mut">'+esc([d.vehicle,d.plate,d.phone].filter(Boolean).join(' · ')||'No vehicle details')+' · '+n+' completed trip'+(n===1?'':'s')+' · joined '+esc(fdate(d.created_at))+'</div>'
+     +(D.docs!=null?'<div class="mut">'+(miss.length?'Missing: '+esc(miss.join(', ')):'<span style="color:var(--ok)">Documents and background check complete</span>')+'</div>':'')+'</div>'
+     +'<div class="r">'+btns+'</div></div>'+(REV===d.id?revHtml(d):'');}).join('')+'</div>'
+     +(D.docs==null?'<div class="card mut">Driver documents are not set up yet. Run safety.sql in Supabase, then press Refresh.</div>':'');
 }
 function bindDrv(){
+  $('view').querySelectorAll('button[data-rev]').forEach(b=>b.onclick=()=>{REV=REV===b.dataset.rev?null:b.dataset.rev;render();});
+  bindRev();
   $('view').querySelectorAll('button[data-id]').forEach(b=>b.onclick=async()=>{
     const d=D.drivers.find(x=>x.id===b.dataset.id);
     if(b.dataset.s==='suspended'&&!confirm('Suspend '+(d&&d.name||'this driver')+'? They will stop seeing ride requests.'))return;
@@ -212,6 +221,65 @@ function bindAp(){const b=$('apcsv');if(!b)return;b.onclick=()=>{
   const q=x=>{x=String(x==null?'':x);if(/^[=+\-@]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};
   const csv=[['Month','Airport','Pickups','Drop-offs','Fees owed']].concat(apRows().map(o=>[o.mon,o.code,o.pick,o.drop,o.fees.toFixed(2)])).map(a=>a.map(q).join(',')).join('\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='rydino-airport-fees.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};}
+/* ---------- driver review: documents and background check ---------- */
+let REV=null;
+const DOCK=[['license','Driver license',1],['registration','Vehicle registration',1],['insurance','Insurance card',1],['vehicle_photo','Vehicle photo',0]];
+const BG={not_started:'Not started',consented:'Driver gave consent',in_progress:'Check in progress',passed:'Passed',failed:'Did not pass'};
+const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
+function drvMissing(d){if(D.docs==null)return [];const m=[];if(d.bg_status!=='passed')m.push('background check');
+  DOCK.forEach(([k,l,dated])=>{const x=D.docs.find(y=>y.driver_id===d.id&&y.kind===k);
+    if(!x)m.push(l.toLowerCase()+' (not uploaded)');else if(x.status==='rejected')m.push(l.toLowerCase()+' (rejected)');
+    else if(dated&&(!x.expires_on||x.expires_on<today()))m.push(l.toLowerCase()+' (expired)');else if(x.status!=='accepted')m.push(l.toLowerCase()+' (waiting for review)');});return m;}
+function revHtml(d){
+  if(D.docs==null)return '';
+  const docs=DOCK.map(([k,l,dated])=>{const x=D.docs.find(y=>y.driver_id===d.id&&y.kind===k);
+    if(!x)return '<div class="row"><div class="l"><b>'+esc(l)+'</b><div class="mut">Not uploaded</div></div></div>';
+    const exp=dated?(x.expires_on?(x.expires_on<today()?'<span style="color:var(--bad)">Expired '+esc(x.expires_on)+'</span>':'Expires '+esc(x.expires_on)):'No expiration date'):'';
+    return '<div class="row"><div class="l"><b>'+esc(l)+'</b> <span class="pill '+(x.status==='accepted'?'approved':x.status==='rejected'?'suspended':'pending')+'">'+esc(x.status)+'</span>'
+      +'<div class="mut">Uploaded '+esc(fdate(x.uploaded_at))+(exp?' · '+exp:'')+(x.note?' · Reason: '+esc(x.note):'')+'</div></div>'
+      +'<div class="r"><button class="btn sm ghost" data-view="'+esc(x.path)+'">View</button> '
+      +(x.status!=='accepted'?'<button class="btn sm" data-doc="'+esc(x.id)+'" data-ds="accepted">Accept</button> ':'')
+      +(x.status!=='rejected'?'<button class="btn sm bad" data-doc="'+esc(x.id)+'" data-ds="rejected">Reject</button>':'')+'</div></div>';}).join('');
+  const bg='<div class="row"><div class="l"><b>Background check</b> <span class="pill '+(d.bg_status==='passed'?'approved':d.bg_status==='failed'?'suspended':'pending')+'">'+esc(BG[d.bg_status]||d.bg_status||'Not started')+'</span>'
+    +'<div class="mut">'+(d.bg_consent_at?'Consent '+esc(fdate(d.bg_consent_at)):'No consent yet')+(d.bg_checked_at?' · checked '+esc(fdate(d.bg_checked_at)):'')+(d.bg_provider?' · '+esc(d.bg_provider):'')+(d.bg_note?' · '+esc(d.bg_note):'')+'</div>'
+    +'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><select id="bgs">'+Object.entries(BG).map(([k,l])=>'<option value="'+k+'"'+(k===d.bg_status?' selected':'')+'>'+esc(l)+'</option>').join('')+'</select>'
+    +'<input id="bgp" placeholder="Provider (e.g. Checkr)" maxlength="60" value="'+esc(d.bg_provider||'')+'"><input id="bgn" placeholder="Note or report ID" maxlength="300">'
+    +'<button class="btn sm" id="bgsave" data-drv="'+esc(d.id)+'">Save check</button></div>'
+    +'<div class="mut">Run the check with your background check provider, then record the result here. A failed check pauses the driver.</div></div></div>';
+  return '<div style="background:color-mix(in srgb,var(--line) 30%,transparent);border-radius:10px;padding:4px 12px;margin:4px 0 10px">'+bg+docs+'</div>';}
+async function signedUrl(path){
+  await ensureTok();
+  const r=await fetch(SB+'/storage/v1/object/sign/driver-docs/'+path.split('/').map(encodeURIComponent).join('/'),{method:'POST',headers:{apikey:KEY,Authorization:'Bearer '+S.tok,'Content-Type':'application/json'},body:JSON.stringify({expiresIn:600})});
+  const j=await r.json().catch(()=>null);if(!r.ok||!j)throw new Error((j&&j.message)||'Could not open the file');
+  const u=j.signedURL||j.signedUrl;return /^https?:/.test(u)?u:SB+'/storage/v1'+u;}
+function bindRev(){
+  $('view').querySelectorAll('button[data-view]').forEach(b=>b.onclick=async()=>{const w=window.open('about:blank','_blank');
+    try{const u=await signedUrl(b.dataset.view);if(w)w.location=u;else location.href=u;}catch(e){if(w)w.close();alert(e.message);}});
+  $('view').querySelectorAll('button[data-doc]').forEach(b=>b.onclick=async()=>{let note=null;
+    if(b.dataset.ds==='rejected'){note=prompt('Why is it rejected? The driver will see this, e.g. "Photo is blurry" or "Name does not match".');if(note==null)return;if(!note.trim()){alert('Please give a reason.');return;}}
+    b.disabled=true;try{await api('POST','rpc/admin_review_document',{p_id:b.dataset.doc,p_status:b.dataset.ds,p_note:note});await load();}catch(e){alert('Could not save: '+e.message);b.disabled=false;}});
+  const bs=$('bgsave');if(bs)bs.onclick=async()=>{const st=$('bgs').value;
+    if(st==='failed'&&!confirm('Mark this background check as failed? The driver will be paused.'))return;
+    bs.disabled=true;try{await api('POST','rpc/admin_set_background',{p_driver:bs.dataset.drv,p_status:st,p_provider:$('bgp').value,p_note:$('bgn').value});await load();}catch(e){alert('Could not save: '+e.message);bs.disabled=false;}};}
+/* ---------- safety reports ---------- */
+const SFC={sos:'Tapped Call 911',unsafe_driving:'Unsafe driving',harassment:'Harassment or threats',wrong_person:'Wrong car, driver or rider',accident:'Accident or injury',lost_item:'Lost item',other:'Something else'};
+let SFALL=false;
+function sfHtml(){
+  if(D.reps==null)return '<div class="card"><b>Safety reports are not set up yet.</b><div class="mut">Run safety.sql in Supabase, then press Refresh.</div></div>';
+  const L=D.reps.filter(r=>SFALL||r.status==='open');
+  const who=r=>{const ride=D.rides.find(x=>x.id===r.ride_id);const nm=r.reporter_role==='driver'?(D.drivers.find(x=>x.id===r.reporter_id)||{}).name:(D.riders.find(x=>x.id===r.reporter_id)||{}).name;
+    return esc((r.reporter_role==='driver'?'Driver ':'Rider ')+(nm||''))+(ride?' · trip '+esc(ride.rider_name||'Rider')+' → '+esc(ride.dest_name||'?')+' with '+esc(ride.driver_name||'—'):'');};
+  return '<div class="card"><div class="row" style="border:0;padding-top:0"><div class="l"><b>Safety reports</b><div class="mut">SOS taps and problems reported from the apps. Call people back for anything serious.</div></div>'
+   +'<div class="r"><label class="mut"><input type="checkbox" id="sfall"'+(SFALL?' checked':'')+'> Show resolved</label></div></div>'
+   +(L.length?L.map(r=>'<div class="row"><div class="l"><b'+(r.category==='sos'?' style="color:var(--bad)"':'')+'>'+esc(SFC[r.category]||r.category)+'</b> <span class="pill '+(r.status==='open'?'pending':'approved')+'">'+esc(r.status)+'</span>'
+     +'<div class="mut">'+esc(fdate(r.created_at))+' · '+who(r)+'</div>'
+     +(r.details?'<div>'+esc(r.details)+'</div>':'')
+     +(r.lat!=null?'<div class="mut"><a href="https://maps.google.com/?q='+esc(r.lat)+','+esc(r.lng)+'" target="_blank" rel="noopener">Location '+esc((+r.lat).toFixed(4))+', '+esc((+r.lng).toFixed(4))+'</a></div>':'')
+     +(r.admin_note?'<div class="mut">Note: '+esc(r.admin_note)+'</div>':'')+'</div>'
+     +'<div class="r">'+(r.status==='open'?'<button class="btn sm" data-res="'+esc(r.id)+'">Resolve</button>':'')+'</div></div>').join(''):'<div class="empty">No open reports.</div>')+'</div>';}
+function bindSf(){const a=$('sfall');if(a)a.onchange=()=>{SFALL=a.checked;render();};
+  $('view').querySelectorAll('button[data-res]').forEach(b=>b.onclick=async()=>{const n=prompt('What did you do? (optional note)');if(n==null)return;
+    b.disabled=true;try{await api('POST','rpc/admin_resolve_report',{p_id:b.dataset.res,p_note:n});await load();}catch(e){alert('Could not save: '+e.message);b.disabled=false;}});}
 /* ---------- waitlist: people outside the Houston area who left their email ---------- */
 function wlHtml(){
   if(D.wait==null)return '<div class="card"><b>The waitlist is not set up yet.</b><div class="mut">Run waitlist.sql in Supabase, then press Refresh.</div></div>';
@@ -367,16 +435,20 @@ const FIELDS=[
   {k:'houFee',l:'Hobby fee ($ per pickup or drop-off)',h:'Collected from the rider and paid to the Houston Airport System',step:'0.25'}]},
  {g:'Driver price quotes',f:[
   {k:'quoteLow',l:'Lowest quote (% of the suggested price)',h:'Drivers cannot quote below this. The suggested price comes from the Fares above.',step:'1',pct:1},
-  {k:'quoteHigh',l:'Highest quote (% of the suggested price)',h:'Drivers cannot quote above this',step:'1',pct:1}]}];
+  {k:'quoteHigh',l:'Highest quote (% of the suggested price)',h:'Drivers cannot quote above this',step:'1',pct:1}]},
+ {g:'Safety and support',f:[
+  {k:'requireDocs',l:'Require driver documents and a background check',bool:1},
+  {k:'supportEmail',l:'Support email',h:'Shown to riders and drivers in the app. Leave empty to hide.',str:1},
+  {k:'supportPhone',l:'Support phone',h:'For example +1 713 555 0100. Leave empty to hide.',str:1}]}];
 const LABEL={};FIELDS.forEach(g=>g.f.forEach(f=>LABEL[f.k]=f.l.replace(/ \(.*\)/,'')));
-function fmtV(k,v){if(k==='xlMult')return v+'×';if(k==='longMiles')return v+' mi';if(k==='promoOn')return v?'on':'off';if(k==='promoCode')return String(v);if(k==='insuranceRate'||k==='quoteLow'||k==='quoteHigh')return +(v*100).toFixed(1)+'%';return money(v);}
+function fmtV(k,v){if(k==='xlMult')return v+'×';if(k==='longMiles')return v+' mi';if(k==='promoOn'||k==='requireDocs')return v?'on':'off';if(k==='supportEmail'||k==='supportPhone')return v?String(v):'(none)';if(k==='promoCode')return String(v);if(k==='insuranceRate'||k==='quoteLow'||k==='quoteHigh')return +(v*100).toFixed(1)+'%';return money(v);}
 function setHtml(){
   const c=D.cfg;
   if(!c)return '<div class="card"><b>Settings are not set up yet.</b><div class="mut">Run rydino_config.sql in Supabase, then press Refresh.</div></div>';
   const form=FIELDS.map(g=>'<div class="card"><h3>'+esc(g.g)+'</h3><div class="grid">'+g.f.map(f=>{
     const v=f.pct?+(c[f.k]*100).toFixed(1):c[f.k];
     if(f.bool)return '<label class="sw"><input type="checkbox" data-k="'+f.k+'"'+(c[f.k]?' checked':'')+'> '+esc(f.l)+'</label>';
-    return '<div class="fld"><label for="f_'+f.k+'">'+esc(f.l)+'</label><input id="f_'+f.k+'" data-k="'+f.k+'" '+(f.text?'type="text" maxlength="20" style="text-transform:uppercase"':'type="number" min="0" step="'+f.step+'" inputmode="decimal"')
+    return '<div class="fld"><label for="f_'+f.k+'">'+esc(f.l)+'</label><input id="f_'+f.k+'" data-k="'+f.k+'" '+(f.str?'type="text" maxlength="80"':f.text?'type="text" maxlength="20" style="text-transform:uppercase"':'type="number" min="0" step="'+f.step+'" inputmode="decimal"')
       +' value="'+esc(v)+'">'+(f.h?'<small>'+esc(f.h)+'</small>':'')+'</div>';}).join('')+'</div></div>').join('');
   const hist=D.hist.length?D.hist.map(h=>'<div class="row"><div class="l"><b>'+esc(fdate(h.at))+'</b><div class="mut">'+esc(h.by_email||'')+'</div></div><div class="r" style="white-space:normal">'
      +Object.entries(h.changes||{}).map(([k,x])=>'<div>'+esc(LABEL[k]||k)+': <span class="mut">'+esc(fmtV(k,x.from))+'</span> → <b>'+esc(fmtV(k,x.to))+'</b></div>').join('')+'</div></div>').join(''):'<div class="empty">No changes yet.</div>';
@@ -386,7 +458,7 @@ function setHtml(){
 }
 function readForm(){
   const o={};$('view').querySelectorAll('[data-k]').forEach(i=>{const k=i.dataset.k,f=FIELDS.flatMap(g=>g.f).find(x=>x.k===k);
-    if(f.bool)o[k]=i.checked;else if(f.text)o[k]=i.value.trim().toUpperCase();else{const n=parseFloat(i.value);o[k]=isFinite(n)?(f.pct?Math.round(n*10)/1000:n):NaN;}});return o;}
+    if(f.bool)o[k]=i.checked;else if(f.str)o[k]=i.value.trim();else if(f.text)o[k]=i.value.trim().toUpperCase();else{const n=parseFloat(i.value);o[k]=isFinite(n)?(f.pct?Math.round(n*10)/1000:n):NaN;}});return o;}
 function diffCfg(o){const d={};Object.keys(o).forEach(k=>{const a=o[k],b=D.cfg[k];const same=(typeof a==='number'&&typeof b==='number')?Math.abs(a-b)<1e-9:a===b;if(!same)d[k]=[b,a];});return d;}
 function preview(o){
   const c2=x=>Math.round(x*100)/100,mi=10,mins=Math.max(4,Math.round(mi*2.7+3));

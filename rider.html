@@ -1015,6 +1015,195 @@ const GPS={w:null,state:'idle',sentAt:0,lastAt:0,test:null,wake:null};
 async function wakeOn(){try{if('wakeLock' in navigator&&!GPS.wake){GPS.wake=await navigator.wakeLock.request('screen');GPS.wake.addEventListener('release',()=>{GPS.wake=null;});}}catch(e){}}
 function wakeOff(){try{if(GPS.wake){GPS.wake.release();GPS.wake=null;}}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(GPS.w!=null||GPS.test))wakeOn();});
+
+/* ---------- driver documents and background check ---------- */
+const SUPPORT={email:'',phone:''};
+let CHK=null,CHK_ERR='',_chkBusy=false;
+const DOCS=[
+  {k:'license',t:'Driver license',dated:true,hint:'A clear photo of the front of your driver license.'},
+  {k:'registration',t:'Vehicle registration',dated:true,hint:'Your registration card or windshield sticker for this car.'},
+  {k:'insurance',t:'Insurance card',dated:true,hint:'Must show your name and this car.'},
+  {k:'vehicle_photo',t:'Vehicle photo',dated:false,hint:'The front of the car with the license plate clearly visible.'}];
+async function loadChecks(){
+  if(!CLOUD.on||APP==='rider'||_chkBusy)return;_chkBusy=true;
+  try{CHK=await api('POST','rpc/my_driver_checks',{});CHK_ERR='';}
+  catch(e){CHK=null;CHK_ERR=/PGRST202|my_driver_checks/.test(String(e&&e.message))?'setup':'error';}
+  finally{_chkBusy=false;}
+  if(mode==='driver'&&['ddocs','daccount','offline'].includes(D.step))render();
+}
+function chkToday(){return new Date().toLocaleDateString('en-CA',{timeZone:'America/Chicago'});}
+function docOf(k){return CHK&&(CHK.docs||[]).find(d=>d.kind===k)||null;}
+function docPill(m){const d=docOf(m.k);
+  if(!d)return ['Not uploaded','warn'];
+  if(d.status==='rejected')return ['Rejected','warn'];
+  if(m.dated&&(!d.expires_on||d.expires_on<chkToday()))return ['Expired','warn'];
+  if(d.status==='pending')return ['Waiting for review',''];
+  return ['Accepted',''];}
+function driverGate(){   // null when the driver may go online
+  if(!CHK)return null;
+  if(CHK.status==='suspended')return 'Your account is paused. Contact Rydino support to find out why.';
+  if(CHK.required&&!CHK.ready)return 'Finish your documents and background check to start driving.';
+  if(CHK.status!=='approved')return 'Your documents are in. Rydino will approve your account soon.';
+  return null;}
+function gateLabel(){if(!CHK)return '';if(CHK.status==='suspended')return 'Paused';if(CHK.required&&!CHK.ready)return 'Action needed';if(CHK.status!=='approved')return 'In review';return 'Approved';}
+function ratingTxt(){return CHK&&CHK.rating?(+CHK.rating).toFixed(1):'New';}
+function supportHtml(){
+  if(!SUPPORT.email&&!SUPPORT.phone)return '';
+  return '<h3>Help</h3>'+(SUPPORT.phone?`<a class="arow" href="tel:${esc(SUPPORT.phone.replace(/[^0-9+]/g,''))}"><span>Call Rydino support<br><span class="muted">${esc(SUPPORT.phone)}</span></span><span aria-hidden="true">›</span></a>`:'')
+    +(SUPPORT.email?`<a class="arow" href="mailto:${esc(SUPPORT.email)}"><span>Email Rydino support<br><span class="muted">${esc(SUPPORT.email)}</span></span><span aria-hidden="true">›</span></a>`:'');}
+async function shrinkImage(file){   // phone photos are big: resize to 1800 px JPEG before upload
+  if(!/^image\/(jpeg|png|webp)$/.test(file.type))return file;
+  try{const bm=await createImageBitmap(file);const k=Math.min(1,1800/Math.max(bm.width,bm.height));
+    const c=document.createElement('canvas');c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);
+    c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
+    const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));return b&&b.size<file.size?b:file;}catch(e){return file;}}
+async function storageUpload(path,blob){
+  await ensureTok();
+  const r=await fetch(SB.url+'/storage/v1/object/driver-docs/'+path,{method:'POST',
+    headers:{apikey:SB.key,Authorization:'Bearer '+CLOUD.tok,'Content-Type':blob.type||'application/octet-stream','x-upsert':'false'},body:blob});
+  if(!r.ok)throw new Error('upload '+r.status+' '+(await r.text()).slice(0,160));}
+async function uploadDoc(m,file,exp){
+  if(file.size>25*1024*1024)throw new Error('This file is too big. Use a photo under 10 MB.');
+  const blob=await shrinkImage(file);
+  if(blob.size>10*1024*1024)throw new Error('This file is too big. Use a photo under 10 MB.');
+  const ext=blob.type==='application/pdf'?'pdf':blob.type==='image/png'?'png':blob.type==='image/webp'?'webp':/heic|heif/.test(blob.type)?'heic':'jpg';
+  const path=CLOUD.uid+'/'+m.k+'-'+Date.now()+'.'+ext;
+  await storageUpload(path,blob);
+  await api('POST','rpc/save_driver_document',{p_kind:m.k,p_path:path,p_expires:m.dated?exp:null});
+  await loadChecks();}
+function docsScreen(phone,full){
+  const top=`<div class="row"><button class="btn ghost" id="back" style="width:auto;padding:8px 14px">‹ Back</button><h2 class="grow">Documents</h2></div>`;
+  let body='';
+  if(!CLOUD.on)body='<p class="muted">Connect to the internet to upload your documents.</p>';
+  else if(!CHK&&CHK_ERR==='setup')body='<p class="muted">Document upload is not set up yet. Ask the Rydino team to finish setup.</p>';
+  else if(!CHK&&CHK_ERR)body='<p class="muted">We could not load your documents.</p><button class="btn ghost" id="chkretry">Try again</button>';
+  else if(!CHK){body='<p class="muted">Loading your documents…</p>';setTimeout(loadChecks,0);}
+  else{
+    const gate=driverGate(),miss=(CHK.missing||[]);
+    body=`<div class="card" style="padding:14px;border:1px solid var(--line);border-radius:14px">
+        <b>${gate?esc(gate):'You are approved to drive.'}</b>
+        ${miss.length&&CHK.required?'<ul style="margin:8px 0 0 18px;padding:0">'+miss.map(x=>'<li class="muted">'+esc(x.charAt(0).toUpperCase()+x.slice(1))+'</li>').join('')+'</ul>':''}</div>
+      <h3>Your vehicle</h3>
+      <label class="field" for="dveh"><input id="dveh" type="text" maxlength="60" placeholder="Make, model, color (e.g. Toyota Camry, silver)" value="${esc(CHK.vehicle||'')}" style="border:0;background:transparent;color:var(--ink);font:500 15px var(--body);flex:1;min-width:0"></label>
+      <label class="field" for="dplate"><input id="dplate" type="text" maxlength="10" placeholder="License plate" value="${esc(CHK.plate||'')}" style="border:0;background:transparent;color:var(--ink);font:500 15px var(--body);flex:1;min-width:0;text-transform:uppercase"></label>
+      <p class="err" id="vErr" role="alert"></p><button class="btn ghost" id="vsave">Save vehicle</button>
+      <h3>Background check</h3>
+      ${bgHtml()}
+      <h3>Documents</h3>
+      ${DOCS.map(m=>{const d=docOf(m.k),[pl,cls]=docPill(m);
+        return `<div style="border-top:1px solid var(--line);padding:12px 0;display:flex;flex-direction:column;gap:8px" data-doc="${m.k}">
+          <div class="row" style="gap:8px"><b class="grow">${m.t}</b><span class="pill ${cls}">${pl}</span></div>
+          <p class="muted" style="margin:0">${m.hint}</p>
+          ${d&&d.status==='rejected'&&d.note?`<p class="err" style="margin:0">Rydino says: ${esc(d.note)}</p>`:''}
+          ${m.dated?`<label class="muted" for="exp_${m.k}">Expiration date</label><input id="exp_${m.k}" type="date" min="${chkToday()}" value="${esc(d&&d.expires_on||'')}" style="font:500 15px var(--body);padding:10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink)">`:''}
+          <input id="file_${m.k}" type="file" accept="image/*,application/pdf" hidden>
+          <p class="err" id="err_${m.k}" role="alert" style="margin:0"></p>
+          <button class="btn ${d?'ghost':'main'}" id="up_${m.k}">${d?'Upload a new photo':'Upload photo'}</button></div>`;}).join('')}
+      <p class="demo">Your documents are private. Only the Rydino team can see them.</p>`;
+  }
+  phone.innerHTML=header('Documents')+`<div class="screen"><div class="sheet" style="${full}">${top}${body}</div></div>`+navBar('driver','account');
+  document.getElementById('back').onclick=()=>{D.step='daccount';render();};
+  const rt=document.getElementById('chkretry');if(rt)rt.onclick=()=>{CHK_ERR='';render();};
+  if(!CHK)return;
+  document.getElementById('vsave').onclick=async e=>{const b=e.target,v=document.getElementById('dveh').value.trim(),p=document.getElementById('dplate').value.trim().toUpperCase(),er=document.getElementById('vErr');
+    if(v.length<3){er.textContent='Enter your car make, model and color.';return;}
+    if(!/^[A-Z0-9 -]{2,10}$/.test(p)){er.textContent='Enter your license plate.';return;}
+    b.disabled=true;b.textContent='Saving…';
+    try{await api('PATCH','drivers?id=eq.'+CLOUD.uid,{vehicle:v,plate:p},'return=minimal');CHK.vehicle=v;CHK.plate=p;er.textContent='';b.textContent='Saved';setTimeout(()=>{b.disabled=false;b.textContent='Save vehicle';},1500);}
+    catch(x){er.textContent='Could not save. Please try again.';b.disabled=false;b.textContent='Save vehicle';}};
+  const cb=document.getElementById('bgok'),cgo=document.getElementById('bggo');
+  if(cb&&cgo){cb.onchange=()=>{cgo.disabled=!cb.checked;};
+    cgo.onclick=async()=>{cgo.disabled=true;cgo.textContent='Saving…';
+      try{await api('POST','rpc/consent_background_check',{});await loadChecks();showToast('Thank you','Rydino will start your background check.',()=>{});}
+      catch(x){cgo.disabled=false;cgo.textContent='I agree';showToast('Could not save',esc(errText(x)),()=>{});}};}
+  DOCS.forEach(m=>{
+    const up=document.getElementById('up_'+m.k),fi=document.getElementById('file_'+m.k),er=document.getElementById('err_'+m.k),ex=document.getElementById('exp_'+m.k);
+    up.onclick=()=>{er.textContent='';
+      if(ex&&!ex.value){er.textContent='Enter the expiration date first.';ex.focus();return;}
+      if(ex&&ex.value<chkToday()){er.textContent='This document has expired. Upload a current one.';return;}
+      fi.click();};
+    fi.onchange=async()=>{const f=fi.files&&fi.files[0];if(!f)return;
+      up.disabled=true;up.textContent='Uploading…';
+      try{await uploadDoc(m,f,ex?ex.value:null);showToast('Uploaded',esc(m.t)+' sent. Rydino will review it.',()=>{});}
+      catch(x){const t=String(x&&x.message||'');er.textContent=/too big/.test(t)?t:/"message":"/.test(t)?errText(x):'Upload failed. Check your connection and try again.';
+        up.disabled=false;up.textContent='Try again';}};
+  });
+}
+function bgHtml(){
+  const s=CHK.bg_status;
+  if(s==='not_started')return `<p class="muted" style="margin:0">To keep riders safe, Rydino checks every driver's criminal record, the national sex offender registry and their driving record before they can drive. We'll send you the background check provider's disclosure and authorization forms to sign.</p>
+    <label style="display:flex;gap:10px;align-items:flex-start;margin:10px 0"><input type="checkbox" id="bgok" style="width:20px;height:20px;margin-top:2px"><span>I agree to a background check and a driving record check for driving with Rydino.</span></label>
+    <button class="btn main" id="bggo" disabled>I agree</button>`;
+  const t={consented:['Consent received','Rydino will start your check soon. Watch your email for the provider\'s forms.'],
+    in_progress:['In progress','Your check is running. This usually takes 2 to 5 business days.'],
+    passed:['Passed','Your background check is complete.'],
+    failed:['Did not pass','Your background check did not pass. Contact Rydino support with questions.']}[s]||['—',''];
+  return `<div class="row" style="gap:8px"><span class="grow muted">${esc(t[1])}</span><span class="pill ${s==='passed'?'':'warn'}">${esc(t[0])}</span></div>`;}
+
+
+/* ---------- trip safety: 911, share trip, report a problem ---------- */
+const SAFE_CATS=[['unsafe_driving','Unsafe driving'],['harassment','Harassment or threats'],['wrong_person','Wrong car, driver or rider'],['accident','Accident or injury'],['lost_item','Lost item'],['other','Something else']];
+function safetyRow(){return '<button class="btn ghost" id="sfty" aria-haspopup="dialog">Safety · 911 · share trip</button>';}
+function bindSafety(role){const b=document.getElementById('sfty');if(b)b.onclick=()=>openSafety(role);}
+function safeRideId(role){const id=role==='driver'?(D.req&&D.req.id)||D.cloud:R.cloud||R.lastId;return isUuid(id)?id:null;}
+function hereNow(role){   // best known current position, for 911 and trip sharing
+  return new Promise(res=>{
+    const fall=role==='driver'?(DRV&&DRV.lat?{lat:DRV.lat,lng:DRV.lng}:null):(RLOC&&RLOC.lat?{lat:RLOC.lat,lng:RLOC.lng}:PICKUP&&PICKUP.lat?{lat:PICKUP.lat,lng:PICKUP.lng}:null);
+    if(!navigator.geolocation)return res(fall);
+    const t=setTimeout(()=>res(fall),3000);
+    navigator.geolocation.getCurrentPosition(p=>{clearTimeout(t);res({lat:p.coords.latitude,lng:p.coords.longitude});},()=>{clearTimeout(t);res(fall);},{enableHighAccuracy:true,maximumAge:15000,timeout:3000});});}
+function tripFacts(role){
+  if(role==='driver'){const q=D.req||{};return {who:'Rider: '+(q.riderName||'Rider'),to:q.dest&&q.dest.name||'',car:''};}
+  const dr=R.driver||{};return {who:'Driver: '+(dr.name||'Your driver'),to:R.dest&&R.dest.name||'',car:[dr.car,dr.plate?'plate '+dr.plate:''].filter(Boolean).join(', ')};}
+function sendReport(role,cat,details,here){
+  if(!CLOUD.on)return Promise.reject(new Error('offline'));
+  return api('POST','rpc/report_safety',{p_role:role,p_category:cat,p_details:details||null,p_ride:safeRideId(role),p_lat:here?here.lat:null,p_lng:here?here.lng:null});}
+function openSafety(role,opts){
+  opts=opts||{};if(document.querySelector('.wl-back'))return;
+  const f=tripFacts(role),after=!!opts.after;
+  const back=document.createElement('div');back.className='wl-back';back.setAttribute('role','dialog');back.setAttribute('aria-modal','true');back.setAttribute('aria-labelledby','sfh');
+  back.innerHTML=`<div class="wl" style="max-height:90vh;overflow-y:auto">
+    <h2 id="sfh">${after?'Report a problem':'Safety'}</h2>
+    ${after?'':`<a class="btn main" id="sf911" href="tel:911" style="background:#c0392b;text-align:center;text-decoration:none;display:block">Call 911</a>
+    <div class="muted" id="sfwhere" style="font-size:14px">Finding your location to tell the dispatcher…</div>
+    <div class="muted" style="font-size:14px">${esc(f.who)}${f.car?' · '+esc(f.car):''}${f.to?'<br>Going to '+esc(f.to):''}</div>
+    <button class="btn ghost" id="sfshare">Share my trip with a friend</button>`}
+    <div id="sfrep" ${after?'':'hidden'} style="display:flex;flex-direction:column;gap:10px">
+      <label for="sfcat" class="muted">What happened?</label>
+      <select id="sfcat" style="font:500 15px var(--body);padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink)">
+        <option value="">Choose one</option>${SAFE_CATS.filter(c=>after||c[0]!=='lost_item').map(c=>`<option value="${c[0]}">${c[1]}</option>`).join('')}</select>
+      <textarea id="sfdet" rows="3" maxlength="1000" placeholder="Tell us what happened (optional)" style="font:500 15px var(--body);padding:10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink)"></textarea>
+      <p class="err" id="sferr" role="alert" style="margin:0"></p>
+      <button class="btn main" id="sfsend">Send to Rydino</button></div>
+    ${after?'':'<button class="btn ghost" id="sfrepopen">Report a safety issue to Rydino</button>'}
+    ${SUPPORT.phone?`<a class="btn ghost" href="tel:${esc(SUPPORT.phone.replace(/[^0-9+]/g,''))}" style="text-align:center;text-decoration:none;display:block">Call Rydino support</a>`:''}
+    <p class="demo" style="margin:0">${after?'Rydino reviews every report. If you are in danger, call 911.':'In an emergency, call 911 first. Rydino is told when you tap Call 911.'}</p>
+    <button class="btn ghost" id="sfclose">Close</button></div>`;
+  document.body.appendChild(back);
+  const close=()=>back.remove(),$=id=>back.querySelector('#'+id);
+  $('sfclose').onclick=close;back.onclick=e=>{if(e.target===back)close();};back.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
+  let here=null;const hp=hereNow(role).then(h=>{here=h;const w=$('sfwhere');
+    if(w)w.innerHTML=h?'Your location: <b>'+h.lat.toFixed(5)+', '+h.lng.toFixed(5)+'</b>':'Your location is not available. Tell the dispatcher the nearest street or landmark.';
+    if(h&&w)reverseName(h.lat,h.lng).then(nm=>{if(nm&&w.isConnected)w.innerHTML='Your location: <b>'+esc(nm)+'</b><br>'+h.lat.toFixed(5)+', '+h.lng.toFixed(5);}).catch(()=>{});
+    return h;});
+  if(!after){
+    $('sf911').onclick=()=>{hp.then(h=>sendReport(role,'sos','Tapped Call 911',h)).catch(()=>{});};   // the call still goes through
+    $('sfshare').onclick=async()=>{const h=await hp;
+      const txt=`I'm on a Rydino trip. ${f.who}${f.car?', '+f.car:''}.${f.to?' Going to '+f.to+'.':''}${h?' My location now: https://maps.google.com/?q='+h.lat.toFixed(5)+','+h.lng.toFixed(5):''}`;
+      try{if(navigator.share){await navigator.share({title:'My Rydino trip',text:txt});return;}}catch(e){if(e&&e.name==='AbortError')return;}
+      try{await navigator.clipboard.writeText(txt);showToast('Trip details copied','Paste them in a text to a friend.',()=>{});}
+      catch(e){prompt('Copy and send this to a friend:',txt);}};
+    $('sfrepopen').onclick=()=>{$('sfrep').hidden=false;$('sfrepopen').hidden=true;$('sfcat').focus();};
+  }else $('sfcat').focus();
+  $('sfsend').onclick=async()=>{const cat=$('sfcat').value,det=$('sfdet').value.trim(),er=$('sferr'),b=$('sfsend');
+    if(!cat){er.textContent='Choose what happened.';return;}
+    b.disabled=true;b.textContent='Sending…';er.textContent='';
+    try{await sendReport(role,cat,det,here);
+      back.querySelector('.wl').innerHTML='<h2>Thanks for telling us</h2><p class="muted" style="margin:0">Rydino will look into this'+(SUPPORT.email?' and may contact you. You can also email '+esc(SUPPORT.email)+'.':'.')+' If you are in danger, call 911.</p><button class="btn main" id="sfok">Done</button>';
+      back.querySelector('#sfok').onclick=close;back.querySelector('#sfok').focus();}
+    catch(e){b.disabled=false;b.textContent='Send to Rydino';er.textContent=String(e&&e.message)==='offline'?'You are offline. Please try again when connected.':/too many/.test(String(e&&e.message))?'Too many reports. Please call Rydino support.':'Could not send. Please try again.';}};
+}
+
 /* ---------- outside the service area: notice + email signup (saved to the waitlist table) ---------- */
 const WL_KEY='rydino_waitlist_';
 function showOutside(role,lat,lng,force){
@@ -1582,6 +1771,7 @@ async function pullConfig(force){
     if(!force&&CFG.ver===row.version)return;
     const first=CFG.ver===null;CFG.ver=row.version;
     let ch=false;const c=row.cfg||{};
+    SUPPORT.email=c.supportEmail||'';SUPPORT.phone=c.supportPhone||'';
     CFG_KEYS.forEach(k=>{if(c[k]!==undefined&&c[k]!==null&&PRICING[k]!==c[k]){PRICING[k]=c[k];ch=true;}});
     if(!ch)return;
     if(R.promoCode){if(PRICING.promoOn&&R.promoCode===String(PRICING.promoCode).toUpperCase())R.promo=PRICING.promoAmount;else{R.promo=0;R.promoMsg='That code is no longer valid.';}}
@@ -1605,6 +1795,7 @@ async function cloudInit(){
     await pullHistory();
     if(mode==='rider'&&ACCT.rider.in&&R.step==='home')render();
     try{await resumeTrip();}catch(e){}
+    loadChecks();
     setInterval(checkTips,6000);
     setInterval(pullConfig,45000);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)pullConfig();});
@@ -1793,6 +1984,7 @@ function drvLines(rc){return `
 function renderDriverTabs(){
   const s=D.step,ac=ACCT.driver,list=D.trips.slice().sort((a,b)=>b.ts-a.ts),full='max-height:none;flex:1;border-top:0';
   const bal=curBal();
+  if(s==='ddocs'){docsScreen(phone,full);return;}
   if(s==='dhistory'){
     const rows=list.map(t=>`<button class="trip" data-id="${t.id}"><span class="tico">${CARICON.replace('class="cardot"','')}</span>
       <span class="grow"><b>${esc(t.dest.name)}</b><br><span class="muted">${fmtWhen(t.ts)} · ${t.mi} mi</span></span><span class="tamt">${money(takeOf(t))}</span></button>`).join('');
@@ -1819,7 +2011,7 @@ function renderDriverTabs(){
       <div class="row"><div class="avatar" style="width:56px;height:56px;font-size:20px">${initials(ac.name)}</div>
         <div class="grow"><label class="muted" for="acn">Name</label><br><input id="acn" type="text" value="${esc(ac.name)}" maxlength="24" style="width:100%;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:600 18px var(--display);padding:2px 0">
         <p class="muted">${esc(ac.phone||'No phone saved')}</p></div></div>
-      <div class="stats"><div class="stat"><b>${money(bal)}</b><span>monthly bonus</span></div><div class="stat"><b>4.9</b><span>rating</span></div><div class="stat"><b>${list.length}</b><span>trips</span></div></div>
+      <div class="stats"><div class="stat"><b>${money(bal)}</b><span>monthly bonus</span></div><div class="stat"><b>${ratingTxt()}</b><span>rating</span></div><div class="stat"><b>${list.length}</b><span>trips</span></div></div>
       ${(()=>{const cur=monthKey(Date.now()),ms=[...new Set(D.trips.map(t=>monthKey(t.ts)).concat([cur]))].sort().reverse();
         return '<h3>Monthly bonus</h3><div>'+ms.map(k=>{const p=(D.payouts||[]).find(x=>String(x.month).slice(0,7)===k&&x.status==='paid');
           const nm=new Date(k+'-15T12:00:00').toLocaleDateString([],{month:'long',year:'numeric'});
@@ -1827,15 +2019,14 @@ function renderDriverTabs(){
           return `<div class="arow" style="cursor:default"><span>${nm}<br><span class="muted">${sub}</span></span><b>${money(balFor(k))}</b></div>`;}).join('')+'</div>';})()}
       <div>
         <div class="arow" style="cursor:default"><label for="rtsel">Ride type<br><span class="muted">${esc(RIDE_REQ[ac.rideType]||'')}</span></label><select id="rtsel" style="font:600 15px var(--body);background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px">${RIDES.map(r=>`<option value="${r.id}"${r.id===ac.rideType?' selected':''}>${r.name}</option>`).join('')}</select></div>
-        <div class="arow" style="cursor:default"><span>Vehicle<br><span class="muted">Toyota Camry, silver · RDY 4821</span></span><span class="pill">Approved</span></div>
-        <div class="arow" style="cursor:default"><span>Driver license</span><span class="pill">Verified</span></div>
-        <div class="arow" style="cursor:default"><span>Insurance</span><span class="pill">Active</span></div>
+        <button class="arow" id="docs"><span>Documents and background check<br><span class="muted">${CHK?esc([CHK.vehicle,CHK.plate].filter(Boolean).join(' · ')||'Add your vehicle and documents'):CLOUD.on?'License, registration, insurance, vehicle':'Connect to upload documents'}</span></span><span class="pill ${gateLabel()==='Approved'?'':'warn'}">${gateLabel()||'Open'}</span></button>
       </div>
-      <p class="demo">Example status only. Real document checks come later.</p>
+      ${supportHtml()}
       <button class="btn ghost danger" id="out">Sign out</button>
     </div></div>`+navBar('driver','account');
     document.getElementById('rtsel').onchange=e=>{ac.rideType=e.target.value;saveStore();renderDriver();showToast('Ride type changed','You will now get '+esc(rideTypeOf(ac).name)+' requests.',()=>{});};
     document.getElementById('acn').onchange=e=>{const v=e.target.value.trim();if(v){ac.name=v;saveStore();}renderDriver();};
+    document.getElementById('docs').onclick=()=>{D.step='ddocs';render();};
     document.getElementById('out').onclick=()=>{if(CLOUD.phone)signOutAll();else{ac.in=false;D.step='offline';clearTimer(D);stopGps();saveStore();render();}};
   }
 }
@@ -1982,7 +2173,9 @@ function renderRider(){
         <div class="row"><div class="avatar">${initials(dr.name)}</div><div class="grow"><b>${esc(dr.name)}</b> · ★ ${dr.rating}<p class="muted">${dr.car}</p></div><span class="plate">${dr.plate}</span></div>
         <div class="field"><span class="sq"></span><div class="grow"><div class="muted">Going to</div>${R.dest.name}</div></div>
         <div class="row"><button class="btn ghost" id="cancel">Cancel ride</button>${R.cloud?'':'<button class="btn dark" id="start">Demo: driver arrived</button>'}</div>
+        ${safetyRow()}
       </div></div>`;
+    bindSafety('rider');
     document.getElementById('cancel').onclick=()=>{clearTimer(R);if(R.cloud)cloudCancel(R.cloud);addCancelled();R.cloud=null;R.step='home';render();};
     const stb=document.getElementById('start');if(stb)stb.onclick=()=>{R.step='trip';render();};
     clearTimer(R);
@@ -2005,7 +2198,8 @@ function renderRider(){
         <div class="row"><h2 class="grow" id="tleft">${minsOf(d)} min left</h2><span class="pill">Trip started</span></div>
         <div class="prog" aria-hidden="true"><div id="bar"></div></div>
         <div class="stats"><div class="stat"><b id="smi">0.0</b><span>miles driven</span></div><div class="stat"><b id="sfare">${money(PRICING.base)}</b><span>fare so far</span></div><div class="stat"><b>${d.mi}</b><span>total miles</span></div></div>
-        <p class="muted">Heading to ${d.name}. Share this trip with a friend: coming later.</p>
+        <p class="muted">Heading to ${esc(d.name)}.</p>
+        ${safetyRow()}
         ${R.cloud?'<p class="muted">Your driver will end the trip when you arrive.</p>':'<button class="btn dark" id="skip">Demo: skip to arrival</button>'}
       </div></div>`;
     clearTimer(R);
@@ -2016,6 +2210,7 @@ function renderRider(){
       document.getElementById('sfare').textContent=money(Math.max(PRICING.base,fare(d.mi*k,RIDES.find(r=>r.id===R.ride).mult,airAmt(d),0)*0.9));
       document.getElementById('tleft').textContent=k>=1?'You have arrived':Math.max(1,Math.ceil(minsOf(d)*(1-k)))+' min left';
       if(k>=1){clearInterval(R.timer);R.timer=null;if(!R.cloud)setTimeout(()=>{if(R.step==='trip'){R.step='done';render();}},700);}};
+    bindSafety('rider');
     if(R.cloud&&LIVE())startRiderLoc();else R.timer=setInterval(tick,120);
     if(R.cloud)R.poll=setInterval(async()=>{try{const x=(await api('GET',`rides?id=eq.${R.cloud}&select=status`))[0];
       if(x&&x.status==='completed'){clearTimer(R);RLOC=null;R.step='done';render();}
@@ -2067,9 +2262,11 @@ function renderRider(){
       ${R.tipOther?`<input class="tipin" id="tipo" inputmode="decimal" placeholder="Tip amount, e.g. 3.50" aria-label="Custom tip" value="${R.tip||''}">`:''}
       <p class="muted center">100% of tips go to your driver.</p>
       <textarea class="cmt" id="cmt" maxlength="280" placeholder="Comments about your trip (optional)" aria-label="Comments about your trip, optional">${esc(R.comment)}</textarea>
+      <button class="btn ghost" id="rprob">Report a problem with this trip</button>
       <button class="btn main" id="fin">${(R.rating||R.tip||R.comment)?'Submit':'Done'}</button>
     </div></div>`;
     phone.querySelectorAll('.star').forEach(b=>b.onclick=()=>{R.rating=+b.dataset.n;setRating(R.lastId,R.rating);renderRider();});
+    document.getElementById('rprob').onclick=()=>openSafety('rider',{after:true});
     const setTipUI=()=>{const m=(x,v)=>{const e=document.getElementById(x);if(e)e.textContent=money(v);};m('bigt',f+R.tip);m('chg',f+R.tip);m('tipamt',R.tip);document.getElementById('tipline').style.display=R.tip?'':'none';};
     phone.querySelectorAll('.tip').forEach(b=>b.onclick=()=>{if(b.dataset.v==='o'){R.tipOther=true;R.tip=0;}else{R.tipOther=false;R.tip=+b.dataset.v;}renderRider();});
     const to=document.getElementById('tipo');if(to){to.oninput=()=>{const v=parseFloat(to.value.replace(/[^0-9.]/g,''));R.tip=isFinite(v)?Math.min(100,Math.max(0,Math.round(v*100)/100)):0;setTipUI();};}
@@ -2088,9 +2285,9 @@ function renderDriver(){
   if(s==='online')D.on=true;if(s==='offline')D.on=false;
   D.liveUI=null;
   if(LIVE()&&mode==='driver'){if(['online','request','quoted','toPickup','trip','rcancel','done'].includes(s))startGps();else if(s==='offline')stopGps();}
-  if(['dhistory','ddetail','daccount'].includes(s)){renderDriverTabs();bindNav();return;}
+  if(['dhistory','ddetail','daccount','ddocs'].includes(s)){renderDriverTabs();bindNav();return;}
   const todays=D.trips.filter(t=>isToday(t.ts)),total=todays.reduce((a,t)=>a+takeOf(t),0);
-  const earn=`<div class="stats"><div class="stat"><b>${money(total)}</b><span>today</span></div><div class="stat"><b>${todays.length}</b><span>trips</span></div><div class="stat"><b>4.9</b><span>rating</span></div></div>`;
+  const earn=`<div class="stats"><div class="stat"><b>${money(total)}</b><span>today</span></div><div class="stat"><b>${todays.length}</b><span>trips</span></div><div class="stat"><b>${ratingTxt()}</b><span>rating</span></div></div>`;
   if(s==='offline'||s==='online'){
     const on=s==='online';
     phone.innerHTML=header('Driver')+`<div class="screen">
@@ -2098,6 +2295,7 @@ function renderDriver(){
       <div class="sheet">
         <div class="toggle"><div><h2>${on?'You are online':'You are offline'}</h2><p class="muted">${on?(CLOUD.on?'Waiting for ride requests from riders':'Looking for ride requests nearby'):'Go online to get ride requests'}</p></div>
           <button class="sw" id="sw" role="switch" aria-checked="${on}" aria-label="Go online"></button></div>
+        ${!on&&driverGate()?`<button class="arow" id="gatego" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px"><span>${esc(driverGate())}</span><span class="pill warn">${esc(gateLabel())}</span></button>`:''}
         ${on&&LIVE()?'<p class="muted" id="gpsn" role="status"></p>':''}
         ${on&&CLOUD.on?'<button class="btn ghost" id="demoreq">Send me a demo request</button>':''}
         ${earn}
@@ -2105,7 +2303,10 @@ function renderDriver(){
         <div>${todays.length?todays.map(t=>`<div class="hist"><span>${fmtWhen(t.ts)}</span><span>${money(takeOf(t))}</span></div>`).join(''):'<p class="muted">No trips yet today.</p>'}</div>
       </div></div>${navBar('driver','home')}`;
     paintGps();
-    document.getElementById('sw').onclick=()=>{clearTimer(D);if(!on)askNotifyOnce();D.step=on?'offline':'online';render();};
+    document.getElementById('sw').onclick=()=>{clearTimer(D);
+      if(!on&&driverGate()){showToast('Not ready to drive',esc(driverGate()),()=>{});D.step='ddocs';render();return;}
+      if(!on)askNotifyOnce();D.step=on?'offline':'online';render();};
+    const gg=document.getElementById('gatego');if(gg)gg.onclick=()=>{D.step='ddocs';render();};
     const demoReq=()=>{const p=PLACES[Math.floor(Math.random()*PLACES.length)];D.req={dest:p,pickup:'Montrose, Houston',toPickup:1.4+Math.round(Math.random()*20)/10,rc:driverReceipt(breakdown(p.mi,1,p.airport).total,0,{air:p.airport?PRICING.iahFee:0}),pay:0,riderName:'Amira K.'};D.req.pay=Math.round(D.req.rc.take*100)/100;D.req.sug=D.req.rc.customer;D.req.air=p.airport?PRICING.iahFee:0;D.req.snap={air:D.req.air};const bd=quoteBounds(D.req.sug,null);D.req.lo=bd.lo;D.req.hi=bd.hi;D.req.others=0;D.req.mine=null;D.step='request';render();};
     const dq=document.getElementById('demoreq');if(dq)dq.onclick=()=>{clearTimer(D);demoReq();};
     if(on&&!CLOUD.on)D.timer=setTimeout(demoReq,2500);
@@ -2152,6 +2353,7 @@ function renderDriver(){
         try{await api('POST','rpc/submit_quote',{p_ride:q.id,p_amount:v});}
         catch(e){const m=errText(e);
           if(/no longer|not close|not an approved|already has 3|price limit/i.test(m)){D.skip=D.skip||[];D.skip.push(q.id);D.step='online';render();showToast('This request is gone',m,()=>{});return;}
+          if(/documents need attention|paused|suspended/i.test(m)){loadChecks();D.step='offline';render();showToast('Finish your documents',esc(m),()=>{D.step='ddocs';render();});return;}
           if(/current trip/i.test(m)){try{if(await resumeTrip())return;}catch(x){}}
           showToast('Could not send your price',esc(m),()=>{});render();return;}
         D.skip=D.skip||[];if(!D.skip.includes(q.id))D.skip.push(q.id);
@@ -2206,11 +2408,13 @@ function renderDriver(){
       <div class="map">${live?liveMap({pickup:{lat:q.pickupLat,lng:q.pickupLng},target:{lat:q.pickupLat,lng:q.pickupLng},routeFrom:DRV,car:GPS.lastAt?{lat:DRV.lat,lng:DRV.lng}:null,onRoute:()=>{if(D.liveUI)D.liveUI();}}):mapSVG({from:DRV,to:q.dest,showRoute:false,carAt:DRV})}</div>
       <div class="sheet">
         <h2>Head to the rider</h2>
-        <div class="row"><div class="avatar">${initials(q.riderName||'Amira K.')}</div><div class="grow"><b>${esc(q.riderName||'Amira K.')}</b> · ★ 4.8<p class="muted">${q.pickup} · ${q.toPickup} mi</p></div></div>
+        <div class="row"><div class="avatar">${initials(q.riderName||'Amira K.')}</div><div class="grow"><b>${esc(q.riderName||'Amira K.')}</b><p class="muted">${q.pickup} · ${q.toPickup} mi</p></div></div>
         ${live?`<p class="muted" id="dnav"></p><a class="btn ghost" target="_blank" rel="noopener" style="text-decoration:none;text-align:center;display:block" href="${navUrl(q.pickupLat,q.pickupLng)}">Open navigation</a>`:''}
         <button class="btn main" id="go">Start trip</button>
         <button class="btn ghost" id="cx">Cancel pickup</button>
+        ${safetyRow()}
       </div></div>`;
+    bindSafety('driver');
     if(live){const pl={lat:q.pickupLat,lng:q.pickupLng};
       D.liveUI=()=>{const el=document.getElementById('dnav');if(!el)return;
         if(!GPS.lastAt){el.textContent='Waiting for your GPS…';return;}
@@ -2240,7 +2444,9 @@ function renderDriver(){
         <div class="prog"><div id="dbar"></div></div>
         ${live?`<p class="muted" id="dnav"></p><a class="btn ghost" target="_blank" rel="noopener" style="text-decoration:none;text-align:center;display:block" href="${navUrl(q.dest.lat,q.dest.lng)}">Open navigation</a>`:''}
         <button class="btn dark" id="end">Complete trip</button>
+        ${safetyRow()}
       </div></div>`;
+    bindSafety('driver');
     const mv=carMover('route');let t=0;
     clearTimer(D);
     if(live){const st=q.startPos||{lat:DRV.lat,lng:DRV.lng};
@@ -2280,8 +2486,14 @@ function renderDriver(){
       </div>
       <p class="muted">Your monthly bonus will be transferred at the end of the month.</p>
       <p class="center"><b>No commission. No monthly subscription.</b></p>
+      <h3 class="center" style="margin-bottom:0">How was ${esc(D.req.riderName||'the rider')}?</h3>
+      <div class="stars" role="group" aria-label="Rate the rider">${[1,2,3,4,5].map(n=>`<button class="star ${(D.req.rr||0)>=n?'on':''}" data-n="${n}" aria-label="${n} star${n>1?'s':''}">★</button>`).join('')}</div>
+      <button class="btn ghost" id="dprob">Report a problem with this trip</button>
       <button class="btn main" id="nx">Keep driving</button></div></div>`;
     document.getElementById('nx').onclick=()=>{D.step='online';render();};
+    phone.querySelectorAll('.star').forEach(b=>b.onclick=()=>{D.req.rr=+b.dataset.n;const id=safeRideId('driver');
+      if(id&&CLOUD.on)api('POST','rpc/rate_rider',{p_id:id,p_rating:D.req.rr}).catch(()=>{});renderDriver();});
+    document.getElementById('dprob').onclick=()=>openSafety('driver',{after:true});
   }
 }
 
