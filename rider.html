@@ -1141,6 +1141,42 @@ function bgHtml(){
   return `<div class="row" style="gap:8px"><span class="grow muted">${esc(t[1])}</span><span class="pill ${s==='passed'?'':'warn'}">${esc(t[0])}</span></div>`;}
 
 
+
+/* ---------- IDs and driver referrals ---------- */
+let CODES=null;
+function normCode(v){const m=/^(?:DRI-?)?0*([0-9]{1,7})$/.exec(String(v||'').toUpperCase().replace(/\s/g,''));return m&&+m[1]>0?'DRI-'+m[1].padStart(7,'0'):null;}
+async function loadCodes(){
+  if(!CLOUD.on)return;
+  try{CODES=await api('POST','rpc/my_codes',{});}catch(e){CODES=null;return;}
+  const ac=ACCT.driver;
+  if(APP!=='rider'&&ac.in&&ac.refCode&&!ac.refDone&&CODES&&CODES.driver_code){   // referral entered at sign-up: attach it now that the account exists
+    try{const nm=await api('POST','rpc/set_referral_code',{p_code:ac.refCode});ac.refDone=true;ac.refErr='';saveStore();showToast('Referral added','You were referred by '+esc(nm)+'.',()=>{});CODES=await api('POST','rpc/my_codes',{});}
+    catch(e){const m=errText(e);if(/already added|before your first trip/.test(m)){ac.refDone=true;}else ac.refErr=m;saveStore();}}
+  if((mode==='driver'&&D.step==='daccount')||(mode==='rider'&&R.step==='account'))render();
+}
+function shareInvite(code){
+  const txt=`Drive with Rydino, the Houston rideshare with no commission. When you sign up as a driver, enter my driver ID ${code}.`;
+  (async()=>{try{if(navigator.share){await navigator.share({title:'Drive with Rydino',text:txt});return;}}catch(e){if(e&&e.name==='AbortError')return;}
+    try{await navigator.clipboard.writeText(txt);showToast('Invite copied','Paste it in a text to a driver you know.',()=>{});}catch(e){prompt('Copy and send this:',txt);}})();}
+function referHtml(){
+  const c=CODES,ac=ACCT.driver;
+  if(!CLOUD.on||!c||!c.driver_code)return '';
+  return `<h3>Refer drivers</h3>
+    <div class="arow" style="cursor:default"><span>Your driver ID<br><b style="font-size:18px;letter-spacing:.5px">${esc(c.driver_code)}</b></span><button class="btn ghost" id="inv" style="width:auto;padding:8px 14px">Invite a driver</button></div>
+    <p class="muted" style="margin:0">Earn ${money(+c.bonus||0)} for every trip completed by a driver who signs up with your ID.</p>
+    <div class="stats"><div class="stat"><b>${+c.referred||0}</b><span>drivers referred</span></div><div class="stat"><b>${money(+c.month||0)}</b><span>this month</span></div><div class="stat"><b>${money(+c.total||0)}</b><span>all time</span></div></div>
+    ${c.referred_by?`<div class="arow" style="cursor:default"><span>Referred by</span><span class="muted">${esc(c.referred_by)}</span></div>`
+     :c.can_add_referral?`<div style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:12px"><label class="muted" for="refin">Were you referred by a driver? Enter their driver ID before your first trip.</label>
+       <div class="row"><input id="refin" type="text" maxlength="12" placeholder="DRI-0000000" value="${esc(ac.refCode&&!ac.refDone?ac.refCode:'')}" style="flex:1;min-width:0;font:500 15px var(--body);padding:10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink);text-transform:uppercase">
+       <button class="btn ghost" id="refgo" style="width:auto;padding:8px 14px">Add</button></div><p class="err" id="referr" role="alert" style="margin:0">${esc(ac.refErr||'')}</p></div>`:''}`;}
+function bindRefer(){
+  const inv=document.getElementById('inv');if(inv)inv.onclick=()=>shareInvite(CODES.driver_code);
+  const go=document.getElementById('refgo');if(!go)return;
+  go.onclick=async()=>{const er=document.getElementById('referr'),c=normCode(document.getElementById('refin').value);
+    if(!c){er.textContent='Enter a driver ID like DRI-0000012.';return;}
+    go.disabled=true;try{const nm=await api('POST','rpc/set_referral_code',{p_code:c});const ac=ACCT.driver;ac.refCode=c;ac.refDone=true;ac.refErr='';saveStore();showToast('Referral added','You were referred by '+esc(nm)+'.',()=>{});await loadCodes();}
+    catch(e){go.disabled=false;er.textContent=errText(e).replace(/^./,x=>x.toUpperCase());}};}
+
 /* ---------- trip safety: 911, share trip, report a problem ---------- */
 const SAFE_CATS=[['unsafe_driving','Unsafe driving'],['harassment','Harassment or threats'],['wrong_person','Wrong car, driver or rider'],['accident','Accident or injury'],['lost_item','Lost item'],['other','Something else']];
 function safetyRow(){return '<button class="btn ghost" id="sfty" aria-haspopup="dialog">Safety · 911 · share trip</button>';}
@@ -1596,7 +1632,7 @@ function cloudProfilesSoon(){if(!CLOUD.on)return;clearTimeout(_pt);_pt=setTimeou
   ['rider','driver'].forEach(role=>{const a=ACCT[role];if(!a.in)return;const tb=role==='rider'?'riders':'drivers';
     api('POST',tb,{id:CLOUD.uid,name:a.name,phone:a.phone},'resolution=ignore-duplicates,return=minimal')   // create the row once
       .then(()=>api('PATCH',tb+'?id=eq.'+CLOUD.uid,{name:a.name,phone:a.phone},'return=minimal'))
-      .then(()=>role==='driver'&&rideTypeOf(a)?api('PATCH','drivers?id=eq.'+CLOUD.uid,{ride_type:rideTypeOf(a).name},'return=minimal'):null).catch(()=>{});});},600);}
+      .then(()=>role==='driver'&&rideTypeOf(a)?api('PATCH','drivers?id=eq.'+CLOUD.uid,{ride_type:rideTypeOf(a).name},'return=minimal'):null).then(()=>{if(!CODES||!CODES[role+'_code']||(role==='driver'&&a.refCode&&!a.refDone))loadCodes();}).catch(()=>{});});},600);}
 function destFromRow(r){const p=PLACES.find(x=>x.name===r.dest_name);if(p)return Object.assign({},p,{mi:+r.miles||p.mi,min:r.minutes!=null?+r.minutes:null});
   return {name:r.dest_name,lat:r.dest_lat,lng:r.dest_lng,x:189.5,y:119.5,mi:+r.miles,min:r.minutes!=null?+r.minutes:null,airport:+r.airport_fee>0};}
 function reqFromRow(r){const rc=driverReceipt(+r.trip_fare+ +r.airport_fee+(+r.toll||0),+r.toll||0,snapOf(r));
@@ -1709,7 +1745,7 @@ async function checkCode(phone,code,vtype,role){
   try{const p=await api('GET',(role==='rider'?'riders':'drivers')+'?select=name');if(p[0]&&p[0].name&&!ACCT[role].name)ACCT[role].name=p[0].name;}catch(e){}
   cloudProfilesSoon();try{await pullHistory();}catch(e){}
 }
-async function signOutAll(){
+async function signOutAll(){CODES=null;CHK=null;
   stopGps();
   if(CLOUD.on&&CLOUD.phone){
     try{await authFetch('POST','logout',null,true);}catch(e){}
@@ -1795,7 +1831,7 @@ async function cloudInit(){
     await pullHistory();
     if(mode==='rider'&&ACCT.rider.in&&R.step==='home')render();
     try{await resumeTrip();}catch(e){}
-    loadChecks();
+    loadChecks();loadCodes();
     setInterval(checkTips,6000);
     setInterval(pullConfig,45000);
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)pullConfig();});
@@ -1864,6 +1900,10 @@ function renderAuth(){
       <div class="rides" role="group" aria-label="Ride type">${RIDES.map(r=>`<button class="ride" data-id="${r.id}" aria-pressed="${a.rt===r.id}">
         <span class="grow"><span class="name">${r.name}</span><br><span class="muted">${RIDE_REQ[r.id]}</span></span>
         <span class="price"><small>${r.seats} seats</small></span></button>`).join('')}</div>
+      ${ac.in?'':`<div style="display:flex;flex-direction:column;gap:8px"><b>Did another Rydino driver refer you?</b>
+        <div class="row" role="group" aria-label="Referred by a driver"><button class="btn ghost" id="refno" aria-pressed="${a.refAsk==='no'}" style="${a.refAsk==='no'?'border-color:var(--cta);color:var(--ink)':''}">No</button><button class="btn ghost" id="refyes" aria-pressed="${a.refAsk==='yes'}" style="${a.refAsk==='yes'?'border-color:var(--cta);color:var(--ink)':''}">Yes</button></div>
+        ${a.refAsk==='yes'?`<label class="field" for="refc"><input id="refc" type="text" maxlength="12" placeholder="Their driver ID, e.g. DRI-0000012" value="${esc(a.ref||'')}" style="border:0;background:transparent;color:var(--ink);font:500 16px var(--body);flex:1;min-width:0;text-transform:uppercase"></label>
+          <p class="muted" style="margin:0">They can find it in Account in their Rydino Driver app.</p>`:''}</div>`}
       <p class="err" id="err" role="alert">${esc(a.err)}</p>
       <button class="btn main" id="rtdone">Finish</button>`;
   }else{
@@ -1908,7 +1948,19 @@ function renderAuth(){
     $('back').onclick=()=>{a.step='phone';a.err='';render();};
   }else if(a.step==='rtype'){
     phone.querySelectorAll('.ride').forEach(b=>b.onclick=()=>{a.rt=b.dataset.id;a.err='';render();});
-    $('rtdone').onclick=()=>{if(!a.rt){setErr('Choose a ride type.');return;}ac.rideType=a.rt;ac.in=true;A[role]=freshA();saveStore();render();};
+    const rn=$('refno'),ry=$('refyes'),rc=$('refc');
+    if(rn)rn.onclick=()=>{a.refAsk='no';a.err='';render();};
+    if(ry)ry.onclick=()=>{a.refAsk='yes';a.err='';render();setTimeout(()=>{const x=$('refc');if(x)x.focus();},0);};
+    if(rc)rc.oninput=()=>{a.ref=rc.value;};
+    $('rtdone').onclick=async()=>{if(!a.rt){setErr('Choose a ride type.');return;}
+      let code=null;
+      if(!ac.in){
+        if(!a.refAsk){setErr('Tell us if another driver referred you.');return;}
+        if(a.refAsk==='yes'){code=normCode(a.ref);if(!code){setErr('Enter their driver ID, like DRI-0000012.');return;}
+          if(CLOUD.on){const b=$('rtdone');b.disabled=true;let nm=null,ok=true;
+            try{nm=await api('POST','rpc/check_referral_code',{p_code:code});}catch(e){ok=false;}   // if the lookup is down, keep the code and check it later
+            b.disabled=false;if(ok&&!nm){setErr('We could not find driver '+code+'. Check the ID, or choose No.');return;}}}}
+      ac.rideType=a.rt;if(code){ac.refCode=code;ac.refDone=false;ac.refErr='';}ac.in=true;A[role]=freshA();saveStore();render();cloudProfilesSoon();};
   }else{
     const nm=$('nm'),fin=()=>{const v=nm.value.trim();if(!v){setErr('Enter your first name.');return;}ac.name=v;if(!rider&&!rideTypeOf(ac)){a.step='rtype';a.err='';render();return;}ac.in=true;A[role]=freshA();saveStore();render();};
     $('done').onclick=fin;nm.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();fin();}};nm.focus();
@@ -1962,12 +2014,14 @@ function renderRiderTabs(){
       <div>
         <button class="arow" id="pay"><span>Payment methods and promo codes</span><span class="muted">›</span></button>
         <button class="arow" id="hist"><span>Ride history</span><span class="muted">›</span></button>
+        ${CODES&&CODES.rider_code?`<div class="arow" style="cursor:default"><span>Your rider ID</span><b>${esc(CODES.rider_code)}</b></div>`:''}
       </div>
       <button class="btn ghost danger" id="out">Sign out</button>
     </div></div>`+navBar('rider','account');
     document.getElementById('acn').onchange=e=>{const v=e.target.value.trim();if(v){ac.name=v;saveStore();}renderRider();};
     document.getElementById('pay').onclick=()=>{R.back='account';R.step='payment';render();};
     document.getElementById('hist').onclick=()=>{R.step='history';render();};
+    if(!CODES&&CLOUD.on)loadCodes();
     document.getElementById('out').onclick=()=>{if(CLOUD.phone)signOutAll();else{ac.in=false;R.step='home';saveStore();render();}};
   }
 }
@@ -2021,12 +2075,14 @@ function renderDriverTabs(){
         <div class="arow" style="cursor:default"><label for="rtsel">Ride type<br><span class="muted">${esc(RIDE_REQ[ac.rideType]||'')}</span></label><select id="rtsel" style="font:600 15px var(--body);background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px">${RIDES.map(r=>`<option value="${r.id}"${r.id===ac.rideType?' selected':''}>${r.name}</option>`).join('')}</select></div>
         <button class="arow" id="docs"><span>Documents and background check<br><span class="muted">${CHK?esc([CHK.vehicle,CHK.plate].filter(Boolean).join(' · ')||'Add your vehicle and documents'):CLOUD.on?'License, registration, insurance, vehicle':'Connect to upload documents'}</span></span><span class="pill ${gateLabel()==='Approved'?'':'warn'}">${gateLabel()||'Open'}</span></button>
       </div>
+      ${referHtml()}
       ${supportHtml()}
       <button class="btn ghost danger" id="out">Sign out</button>
     </div></div>`+navBar('driver','account');
     document.getElementById('rtsel').onchange=e=>{ac.rideType=e.target.value;saveStore();renderDriver();showToast('Ride type changed','You will now get '+esc(rideTypeOf(ac).name)+' requests.',()=>{});};
     document.getElementById('acn').onchange=e=>{const v=e.target.value.trim();if(v){ac.name=v;saveStore();}renderDriver();};
     document.getElementById('docs').onclick=()=>{D.step='ddocs';render();};
+    bindRefer();if(!CODES)loadCodes();
     document.getElementById('out').onclick=()=>{if(CLOUD.phone)signOutAll();else{ac.in=false;D.step='offline';clearTimer(D);stopGps();saveStore();render();}};
   }
 }
