@@ -364,6 +364,8 @@ begin
   return jsonb_build_object('version', ver, 'changed', true);
 end $function$;
 
+-- some projects don't let signed-in users read new tables by default; row rules above still decide who sees what
+grant select on public.driver_documents, public.safety_reports to authenticated;
 grant execute on function public.save_driver_document(text, text, date) to authenticated;
 grant execute on function public.consent_background_check() to authenticated;
 grant execute on function public.my_driver_checks() to authenticated;
