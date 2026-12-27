@@ -924,7 +924,9 @@ function quoteBounds(sug,snap){   // lowest and highest price a driver may quote
   const sn=snap||{},b=sn.booking!=null?sn.booking:PRICING.bookingFee,ins=sn.insRate!=null?sn.insRate:PRICING.insuranceRate;
   const be=Math.round(((+sn.air||0)+(b+0.30)/Math.max(0.2,1-ins-0.029)+0.10)*100)/100,lo=Math.max(Math.round(sug*PRICING.quoteLow*100)/100,be);
   return {lo,hi:Math.max(Math.round(sug*PRICING.quoteHigh*100)/100,lo)};}
-function errText(e){const m=/"message":"([^"]+)"/.exec(String(e&&e.message||''));return m?m[1]:'Please try again.';}
+function errText(e){const t=String(e&&e.message||''),i=t.indexOf('{');
+  if(i>=0){try{const j=JSON.parse(t.slice(i));if(j&&j.message)return String(j.message);}catch(x){}}
+  const m=/"message":"((?:[^"\\]|\\.)*)/.exec(t);return m?m[1].replace(/\\"/g,'"'):'Please try again.';}
 function snapOf(r){return {air:+r.airport_fee||0,booking:r.booking_fee!=null?+r.booking_fee:null,insRate:r.insurance_rate!=null?+r.insurance_rate:null,kick:r.setaside!=null?+r.setaside:null};}
 function fare(mi,mult,air,toll,mn){return breakdown(mi,mult,air,toll,mn).total;}
 function range(mi,mult,air,toll){const f=fare(mi,mult,air,toll);return [Math.floor(f*0.97),Math.ceil(f*1.05)];}
@@ -1621,7 +1623,7 @@ async function api(method,path,body,prefer){
   await ensureTok();
   const hd={apikey:SB.key,Authorization:'Bearer '+CLOUD.tok,'Content-Type':'application/json'};if(prefer)hd.Prefer=prefer;
   const r=await fetch(SB.url+'/rest/v1/'+path,{method,headers:hd,body:body?JSON.stringify(body):undefined});
-  if(!r.ok)throw new Error('db '+r.status+' '+(await r.text()).slice(0,120));
+  if(!r.ok)throw new Error('db '+r.status+' '+(await r.text()).slice(0,2000));   // keep the whole server message so the app can show the real reason
   const t=await r.text();return t?JSON.parse(t):null;
 }
 function cloudRpc(fn,id){if(!CLOUD.on)return Promise.resolve();return api('POST','rpc/'+fn,{p_id:id}).catch(()=>{});}
