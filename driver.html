@@ -2056,7 +2056,7 @@ function renderDriverTabs(){
       <div>${drvLines(t.rc)}</div>
       ${t.tip?`<div class="hist take"><span>Tip from rider (100% yours)</span><b>+${money(t.tip)}</b></div>`:''}
       ${t.comment?`<p class="note"><b>Rider comment</b><br>${esc(t.comment)}</p>`:''}
-      <p class="muted">Your monthly bonus is transferred at the end of the month.</p>
+      <p class="muted">Your monthly bonus${CODES&&+CODES.total?' and referral bonus are':' is'} transferred at the end of the month.</p>
     </div></div>`+navBar('driver','history');
     document.getElementById('back').onclick=()=>{D.step='dhistory';render();};
   }
@@ -2539,14 +2539,17 @@ function renderDriver(){
         <div class="hist take"><span>You take home</span><b>${money(rc.take)}</b></div>
         <div class="hist"><span>Rydino set aside for you on this trip</span><b>${money(kickOf({rc}))}</b></div>
         <div class="hist"><span>Your monthly bonus</span><b>${money(bal)}</b></div>
+        ${CODES&&CODES.driver_code?`<div class="hist"><span>Your referral monthly bonus${+CODES.referred?' ('+(+CODES.referred)+' driver'+(+CODES.referred===1?'':'s')+' referred)':''}</span><b>${money(+CODES.month||0)}</b></div>
+        <div class="hist take"><span>Total bonus this month</span><b>${money(bal+(+CODES.month||0))}</b></div>`:''}
       </div>
-      <p class="muted">Your monthly bonus will be transferred at the end of the month.</p>
+      <p class="muted">${CODES&&CODES.driver_code?'Your monthly bonus and referral bonus are both transferred at the end of the month.':'Your monthly bonus will be transferred at the end of the month.'}</p>
       <p class="center"><b>No commission. No monthly subscription.</b></p>
       <h3 class="center" style="margin-bottom:0">How was ${esc(D.req.riderName||'the rider')}?</h3>
       <div class="stars" role="group" aria-label="Rate the rider">${[1,2,3,4,5].map(n=>`<button class="star ${(D.req.rr||0)>=n?'on':''}" data-n="${n}" aria-label="${n} star${n>1?'s':''}">★</button>`).join('')}</div>
       <button class="btn ghost" id="dprob">Report a problem with this trip</button>
       <button class="btn main" id="nx">Keep driving</button></div></div>`;
     document.getElementById('nx').onclick=()=>{D.step='online';render();};
+    if(CLOUD.on&&!D.req._codes){D.req._codes=1;loadCodes().then(()=>{if(D.step==='done')renderDriver();});}
     phone.querySelectorAll('.star').forEach(b=>b.onclick=()=>{D.req.rr=+b.dataset.n;const id=safeRideId('driver');
       if(id&&CLOUD.on)api('POST','rpc/rate_rider',{p_id:id,p_rating:D.req.rr}).catch(()=>{});renderDriver();});
     document.getElementById('dprob').onclick=()=>openSafety('driver',{after:true});
