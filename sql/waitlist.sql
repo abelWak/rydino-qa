@@ -50,6 +50,8 @@ begin
   return true;
 end $function$;
 
+-- some projects don't let signed-in users read new tables by default; the row rule above limits reads to admins
+grant select on public.waitlist to authenticated;
 grant execute on function public.join_waitlist(text, text, double precision, double precision, text, text) to authenticated;
 
 notify pgrst, 'reload schema';

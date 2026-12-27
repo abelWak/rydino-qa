@@ -288,6 +288,8 @@ begin
   return jsonb_build_object('version', ver, 'changed', true);
 end $function$;
 
+-- some projects don't let signed-in users read new tables by default; row rules above still decide who sees what
+grant select on public.referral_earnings, public.referral_payouts to authenticated;
 grant execute on function public.check_referral_code(text) to authenticated;
 grant execute on function public.set_referral_code(text) to authenticated;
 grant execute on function public.my_codes() to authenticated;
