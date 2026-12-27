@@ -1156,8 +1156,9 @@ async function loadCodes(){
     catch(e){const m=errText(e);if(/already added|before your first trip/.test(m)){ac.refDone=true;}else ac.refErr=m;saveStore();}}
   if((mode==='driver'&&D.step==='daccount')||(mode==='rider'&&R.step==='account'))render();
 }
+function inviteLink(code){const u=new URL('driver.html',location.href);u.search='?ref='+encodeURIComponent(code);u.hash='';return u.href;}
 function shareInvite(code){
-  const txt=`Drive with Rydino, the Houston rideshare with no commission. When you sign up as a driver, enter my driver ID ${code}.`;
+  const txt=`Hey! I've been driving with Rydino and I think you'd like it. No commission, no monthly fees, no sign-up fees, and you set your own prices. You can even earn extra by inviting other drivers: you get paid on every trip they complete. Use my driver ID ${code} when you sign up: ${inviteLink(code)}`;
   (async()=>{try{if(navigator.share){await navigator.share({title:'Drive with Rydino',text:txt});return;}}catch(e){if(e&&e.name==='AbortError')return;}
     try{await navigator.clipboard.writeText(txt);showToast('Invite copied','Paste it in a text to a driver you know.',()=>{});}catch(e){prompt('Copy and send this:',txt);}})();}
 function referHtml(){
@@ -1865,6 +1866,9 @@ function bindNav(){
 /* ---------- sign in ---------- */
 const A={rider:{step:'phone',phone:'',err:'',test:false,busy:false},driver:{step:'phone',phone:'',err:'',test:false,busy:false}};
 const freshA=()=>({step:'phone',phone:'',err:'',test:false,busy:false});
+let INVITE_REF=null;   // driver ID from an invite link (driver.html?ref=DRI-0000003)
+try{const q=new URLSearchParams(location.search).get('ref'),c=q&&normCode(q);
+  if(c){INVITE_REF=c;sessionStorage.setItem('rydino_invite_ref',c);}else INVITE_REF=sessionStorage.getItem('rydino_invite_ref');}catch(e){}
 function fmtPhone(v){const d=v.replace(/\D/g,'').slice(0,10);
   if(d.length>6)return `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}`;if(d.length>3)return `(${d.slice(0,3)}) ${d.slice(3)}`;return d;}
 function finishSignIn(role,phoneTxt){
@@ -1897,6 +1901,7 @@ function renderAuth(){
       <button class="btn ghost" id="resend">Send a new code</button>
       <button class="btn ghost" id="back">Change number</button>`;
   }else if(a.step==='rtype'){
+    if(INVITE_REF&&!ac.in&&a.refAsk===undefined){a.refAsk='yes';a.ref=INVITE_REF;}
     inner=`<div><h2 style="font-size:22px">Which Rydino will you drive?</h2>
       <p class="muted" style="margin-top:6px">You will get requests for this ride type. You can change it later in Account.</p></div>
       <div class="rides" role="group" aria-label="Ride type">${RIDES.map(r=>`<button class="ride" data-id="${r.id}" aria-pressed="${a.rt===r.id}">
@@ -1962,7 +1967,7 @@ function renderAuth(){
           if(CLOUD.on){const b=$('rtdone');b.disabled=true;let nm=null,ok=true;
             try{nm=await api('POST','rpc/check_referral_code',{p_code:code});}catch(e){ok=false;}   // if the lookup is down, keep the code and check it later
             b.disabled=false;if(ok&&!nm){setErr('We could not find driver '+code+'. Check the ID, or choose No.');return;}}}}
-      ac.rideType=a.rt;if(code){ac.refCode=code;ac.refDone=false;ac.refErr='';}ac.in=true;A[role]=freshA();saveStore();render();cloudProfilesSoon();};
+      ac.rideType=a.rt;if(code){ac.refCode=code;ac.refDone=false;ac.refErr='';}try{sessionStorage.removeItem('rydino_invite_ref');}catch(e){}INVITE_REF=null;ac.in=true;A[role]=freshA();saveStore();render();cloudProfilesSoon();};
   }else{
     const nm=$('nm'),fin=()=>{const v=nm.value.trim();if(!v){setErr('Enter your first name.');return;}ac.name=v;if(!rider&&!rideTypeOf(ac)){a.step='rtype';a.err='';render();return;}ac.in=true;A[role]=freshA();saveStore();render();};
     $('done').onclick=fin;nm.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();fin();}};nm.focus();
