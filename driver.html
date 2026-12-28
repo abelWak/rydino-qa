@@ -958,7 +958,7 @@ function pickupHtml(){
   if(g==='ok'||g==='test')return esc(PICKUP.name)+' <span class="muted">('+(g==='test'?'test location':'current location')+')</span><br>'+btn('relocate','Update my location');
   if(g==='asking'||g==='idle')return '<span class="muted">Finding your location…</span>';
   const why=g==='denied'?'Location is turned off for Rydino. Allow it in your browser settings, then try again.':g==='outside'?'You are outside the Houston area we cover.':'We could not find your location.';
-  return '<span class="muted">'+why+'</span><br>'+(g==='outside'?btn('wlopen','Tell me when Rydino comes here'):btn('relocate','Try again'))+btn('testloc','Use test location (QA only)');
+  return '<span class="muted">'+why+'</span><br>'+(g==='outside'?btn('wlopen','Tell me when Rydino comes here'):btn('relocate','Try again'))+(QA?btn('testloc','Use test location (QA only)'):'');
 }
 function bindPickup(){const a=document.getElementById('relocate');if(a)a.onclick=()=>locateRider();const w=document.getElementById('wlopen');if(w&&GEO.out)w.onclick=()=>showOutside('rider',GEO.out.lat,GEO.out.lng,true);const t=document.getElementById('testloc');if(t)t.onclick=useTestPickup;}
 function paintPickup(){const el=document.getElementById('pk');if(el){el.innerHTML=pickupHtml();bindPickup();}}
@@ -1286,10 +1286,10 @@ function paintGps(){
   if(g==='ok')el.textContent='Location is on. Riders only see where you are during a trip. Keep this screen open while you drive.';
   else if(g==='test')el.textContent='Using a test location (QA only).';
   else if(g==='asking'||g==='idle')el.textContent='Finding your location…';
-  else if(g==='outside'){el.innerHTML='You are outside the Houston area we cover, so you cannot take requests here.<br><button class="btn ghost" id="wlopen" style="width:auto;padding:6px 12px;margin:6px 6px 0 0">Tell me when Rydino comes here</button><button class="btn ghost" id="gtest" style="width:auto;padding:6px 12px;margin-top:6px">Use test location (QA only)</button>';
+  else if(g==='outside'){el.innerHTML='You are outside the Houston area we cover, so you cannot take requests here.<br><button class="btn ghost" id="wlopen" style="width:auto;padding:6px 12px;margin:6px 6px 0 0">Tell me when Rydino comes here</button>'+(QA?'<button class="btn ghost" id="gtest" style="width:auto;padding:6px 12px;margin-top:6px">Use test location (QA only)</button>':'');
     const w=document.getElementById('wlopen');if(w&&GPS.out)w.onclick=()=>showOutside('driver',GPS.out.lat,GPS.out.lng,true);const b=document.getElementById('gtest');if(b)b.onclick=useTestGps;}
   else{el.innerHTML=(g==='denied'?'Location is turned off for Rydino. Allow it in your browser settings to get ride requests.':g==='unsupported'?'This device cannot share its location.':'We could not get your location.')
-    +'<br><button class="btn ghost" id="gtest" style="width:auto;padding:6px 12px;margin-top:6px">Use test location (QA only)</button>';
+    +(QA?'<br><button class="btn ghost" id="gtest" style="width:auto;padding:6px 12px;margin-top:6px">Use test location (QA only)</button>':'');
     const b=document.getElementById('gtest');if(b)b.onclick=useTestGps;}
 }
 function onPos(p){
@@ -1608,11 +1608,36 @@ function saveSes(j){
   if(j.user&&j.user.phone!==undefined)CLOUD.phone=j.user.phone||null;
   try{localStorage.setItem(SES_KEY,JSON.stringify({access_token:CLOUD.tok,refresh_token:CLOUD.ref,expires_at:CLOUD.exp,user:{id:CLOUD.uid,phone:CLOUD.phone}}));}catch(e){}
 }
+
+/* ---------- QA tools and bot check ---------- */
+// QA shortcuts (test sign-in, test location, demo requests) only on your own computer, never on the published site
+const QA=location.protocol==='file:'||/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+// Cloudflare Turnstile site key (public). Empty = no bot check. Add the key here BEFORE turning on CAPTCHA in Supabase.
+const TURNSTILE_SITE_KEY='';
+let _tsLoad=null;
+function loadTurnstile(){
+  if(window.turnstile)return Promise.resolve();
+  if(!_tsLoad)_tsLoad=new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';s.async=true;
+    s.onload=()=>res();s.onerror=()=>{_tsLoad=null;rej(new Error('bot check did not load'));};document.head.appendChild(s);});
+  return _tsLoad;}
+async function captchaToken(){   // a fresh one-time token for Supabase sign-up and text-code requests
+  if(!TURNSTILE_SITE_KEY)return null;
+  await loadTurnstile();
+  return new Promise((res,rej)=>{
+    let box=document.getElementById('tsbox');
+    if(!box){box=document.createElement('div');box.id='tsbox';box.setAttribute('aria-live','polite');box.style.cssText='position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:10000';document.body.appendChild(box);}
+    const el=document.createElement('div');box.appendChild(el);
+    const done=(f,v)=>{clearTimeout(t);try{turnstile.remove(id);}catch(e){}el.remove();f(v);};
+    const t=setTimeout(()=>done(rej,new Error('bot check timed out')),30000);
+    const id=turnstile.render(el,{sitekey:TURNSTILE_SITE_KEY,appearance:'interaction-only',callback:tok=>done(res,tok),'error-callback':()=>done(rej,new Error('bot check failed')),'expired-callback':()=>done(rej,new Error('bot check expired'))});
+  });}
+function withCaptcha(body,tok){return tok?Object.assign({},body,{gotrue_meta_security:{captcha_token:tok}}):body;}
+
 async function authCall(path,body){
   const r=await fetch(SB.url+'/auth/v1/'+path,{method:'POST',headers:{apikey:SB.key,'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!r.ok){let m='';try{const j=await r.json();m=j.msg||j.message||j.error_description||j.error||'';}catch(e){}throw new Error('sign-in '+r.status+(m?': '+m:''));}return r.json();
 }
-async function newAnon(){saveSes(await authCall('signup',{data:{}}));}
+async function newAnon(){saveSes(await authCall('signup',withCaptcha({data:{}},await captchaToken())));}
 async function ensureTok(){
   if(CLOUD.exp>Date.now()/1000+60)return;
   try{const s=JSON.parse(localStorage.getItem(SES_KEY)||'null');   // another window may have refreshed already
@@ -1736,9 +1761,9 @@ async function sendCode(phone){
   if(CLOUD.on&&CLOUD.uid&&!CLOUD.phone){            // this device is on a test sign-in: attach the phone so history is kept
     await ensureTok();
     try{await authFetch('PUT','user',{phone:num},true);return 'phone_change';}
-    catch(e){if(e.status===422&&/already|registered|exists/i.test(e.message+(e.code||''))){await authFetch('POST','otp',{phone:num,create_user:true});return 'sms';}throw e;}
+    catch(e){if(e.status===422&&/already|registered|exists/i.test(e.message+(e.code||''))){await authFetch('POST','otp',withCaptcha({phone:num,create_user:true},await captchaToken()));return 'sms';}throw e;}
   }
-  await authFetch('POST','otp',{phone:num,create_user:true});return 'sms';
+  await authFetch('POST','otp',withCaptcha({phone:num,create_user:true},await captchaToken()));return 'sms';
 }
 async function checkCode(phone,code,vtype,role){
   const old=CLOUD.uid;
@@ -1887,11 +1912,11 @@ function renderAuth(){
       <label class="field" for="ph"><span class="muted">+1</span><input id="ph" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(713) 555-0142" value="${esc(a.phone)}" style="border:0;background:transparent;color:var(--ink);font:500 16px var(--body);min-width:0;flex:1"></label>
       <p class="err" id="err" role="alert">${esc(a.err)}</p>
       <button class="btn main" id="go">${a.busy?'Sending…':'Continue'}</button>
-      ${real?`<p class="demo">We will text you a 6-digit code. Message and data rates may apply.</p>`:`<div class="or"><span>or</span></div>
+      ${real?`<p class="demo">We will text you a 6-digit code. Message and data rates may apply.</p>`:!QA?`<p class="demo">${CLOUD.err?'We cannot reach Rydino right now. Check your internet connection.':'Connecting to Rydino…'}</p>${CLOUD.err?'<button class="btn ghost" id="reconnect">Try again</button>':''}`:`<div class="or"><span>or</span></div>
       <button class="btn apple" id="apple">Continue with Apple</button>
       <button class="btn ghost" id="google">Continue with Google</button>
       <p class="demo">Test sign-in. No text message is sent.</p>`}
-      ${real&&a.fail?'<button class="btn ghost" id="testmode">Use test mode instead (QA only)</button>':''}`;
+      ${real&&a.fail&&QA?'<button class="btn ghost" id="testmode">Use test mode instead (QA only)</button>':''}`;
   }else if(a.step==='code'){
     inner=`<div><h2 style="font-size:22px">Enter your code</h2>
       <p class="muted" style="margin-top:6px">We sent a ${real?'6':'4'}-digit code to ${esc(a.phone)}.${real?'':' In test mode any 4 digits work, for example 1234.'}</p></div>
@@ -1930,19 +1955,21 @@ function renderAuth(){
       if(a.busy)return;
       if(a.phone.replace(/\D/g,'').length<10){setErr('Enter your 10-digit mobile number.');return;}
       a.err='';
-      if(!(CLOUD.on&&!a.test)){a.step='code';render();return;}
+      if(!(CLOUD.on&&!a.test)){if(!QA){setErr('We cannot reach Rydino right now. Check your internet connection and try again.');return;}a.step='code';render();return;}
       if(CLOUD.phone&&CLOUD.phone.replace(/\D/g,'')===e164(a.phone).slice(1)){finishSignIn(role,a.phone);return;}   // already verified on this device
       a.busy=true;$('go').textContent='Sending…';
       try{a.vtype=await sendCode(a.phone);a.busy=false;a.fail=false;a.step='code';render();}
       catch(e){a.busy=false;a.fail=true;render();const t=String(e&&e.message||'');
         const m=/unsupported phone provider|phone (provider|signups?|logins?).*(disabled|not enabled)|signups? not allowed/i.test(t)?'Text-message sign-in is not set up yet. Turn on the Phone provider in Supabase.'
           :/send|provider|sms|twilio|verify/i.test(t)?'We could not send the text. '+t   // Twilio refused: show its reason (trial number, wrong SID, blocked country...)
+          :/captcha|bot check/i.test(t)?'We could not confirm you are not a robot. Reload the page and try again.'
           :e.status===429||/rate|too many|seconds/i.test(t)?'Too many tries. Please wait a minute and try again.':t;
         setErr(m);}
     };
     $('go').onclick=go;ph.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go();}};
     const ap=$('apple'),gg=$('google');if(ap)ap.onclick=gg.onclick=()=>finishSignIn(role,ac.phone||'');
     const tm=$('testmode');if(tm)tm.onclick=()=>{a.test=true;a.fail=false;a.err='';render();};
+    const rcn=$('reconnect');if(rcn)rcn.onclick=()=>location.reload();
   }else if(a.step==='code'){
     const need=real?6:4,c=$('code');   // the code screen is only drawn after the mode is settled
     const ver=async()=>{
@@ -2364,7 +2391,7 @@ function renderDriver(){
           <button class="sw" id="sw" role="switch" aria-checked="${on}" aria-label="Go online"></button></div>
         ${!on&&driverGate()?`<button class="arow" id="gatego" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px"><span>${esc(driverGate())}</span><span class="pill warn">${esc(gateLabel())}</span></button>`:''}
         ${on&&LIVE()?'<p class="muted" id="gpsn" role="status"></p>':''}
-        ${on&&CLOUD.on?'<button class="btn ghost" id="demoreq">Send me a demo request</button>':''}
+        ${on&&CLOUD.on&&QA?'<button class="btn ghost" id="demoreq">Send me a demo request</button>':''}
         ${earn}
         <h3>Today's trips</h3>
         <div>${todays.length?todays.map(t=>`<div class="hist"><span>${fmtWhen(t.ts)}</span><span>${money(takeOf(t))}</span></div>`).join(''):'<p class="muted">No trips yet today.</p>'}</div>

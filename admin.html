@@ -81,6 +81,29 @@ const fdate=t=>t?new Date(t).toLocaleString([], {month:'short',day:'numeric',hou
 const mname=m=>{const d=new Date(String(m).slice(0,7)+'-15T12:00:00');return d.toLocaleString([], {month:'long',year:'numeric'});};
 
 function saveS(){try{localStorage.setItem(SES,JSON.stringify({refresh:S.refresh}));}catch(e){}}
+
+/* ---------- QA tools and bot check ---------- */
+// Cloudflare Turnstile site key (public). Empty = no bot check. Use the same key as the apps. Add it BEFORE turning on CAPTCHA in Supabase.
+const TURNSTILE_SITE_KEY='';
+let _tsLoad=null;
+function loadTurnstile(){
+  if(window.turnstile)return Promise.resolve();
+  if(!_tsLoad)_tsLoad=new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';s.async=true;
+    s.onload=()=>res();s.onerror=()=>{_tsLoad=null;rej(new Error('bot check did not load'));};document.head.appendChild(s);});
+  return _tsLoad;}
+async function captchaToken(){   // a fresh one-time token for Supabase sign-up and text-code requests
+  if(!TURNSTILE_SITE_KEY)return null;
+  await loadTurnstile();
+  return new Promise((res,rej)=>{
+    let box=document.getElementById('tsbox');
+    if(!box){box=document.createElement('div');box.id='tsbox';box.setAttribute('aria-live','polite');box.style.cssText='position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:10000';document.body.appendChild(box);}
+    const el=document.createElement('div');box.appendChild(el);
+    const done=(f,v)=>{clearTimeout(t);try{turnstile.remove(id);}catch(e){}el.remove();f(v);};
+    const t=setTimeout(()=>done(rej,new Error('bot check timed out')),30000);
+    const id=turnstile.render(el,{sitekey:TURNSTILE_SITE_KEY,appearance:'interaction-only',callback:tok=>done(res,tok),'error-callback':()=>done(rej,new Error('bot check failed')),'expired-callback':()=>done(rej,new Error('bot check expired'))});
+  });}
+function withCaptcha(body,tok){return tok?Object.assign({},body,{gotrue_meta_security:{captcha_token:tok}}):body;}
+
 async function authCall(path,body){
   const r=await fetch(SB+'/auth/v1/'+path,{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json'},body:JSON.stringify(body)});
   const j=await r.json().catch(()=>({}));
@@ -115,7 +138,7 @@ async function load(){
       api('GET','driver_documents?select=*').catch(()=>null),
       api('GET','safety_reports?select=*&order=created_at.desc&limit=500').catch(()=>null),
       api('POST','rpc/admin_referral_balances',{}).catch(()=>null)]);
-    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?Object.assign({quoteLow:0.7,quoteHigh:1.5,iahFee:3,houFee:2.75,xlMult:1.3,longMiles:20,longPerMile:0.9,requireDocs:true,supportEmail:'',supportPhone:'',referralBonus:0.25},cfgRow[0].cfg):null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[],wait,docs,reps,refs};
+    D={rides:rides||[],drivers:drivers||[],riders:riders||[],earn:earn||[],bal:bal||[],cfg:cfgRow&&cfgRow[0]?Object.assign({quoteLow:0.7,quoteHigh:1.5,iahFee:3,houFee:2.75,xlMult:1.3,longMiles:20,longPerMile:0.9,requireDocs:true,requirePhone:true,supportEmail:'',supportPhone:'',referralBonus:0.25},cfgRow[0].cfg):null,ver:cfgRow&&cfgRow[0]?cfgRow[0].version:0,hist:hist||[],wait,docs,reps,refs};
     render();
   }catch(e){
     if(/not allowed/i.test(e.message)||/permission denied/i.test(e.message)){signOut('This account is not an admin.');return;}
@@ -466,10 +489,11 @@ const FIELDS=[
   {k:'referralBonus',l:'Referral bonus ($ per trip)',h:'Paid to the referring driver for every trip completed by a driver they referred',step:'0.05'}]},
  {g:'Safety and support',f:[
   {k:'requireDocs',l:'Require driver documents and a background check',bool:1},
+  {k:'requirePhone',l:'Require a verified phone number to ride or drive',bool:1},
   {k:'supportEmail',l:'Support email',h:'Shown to riders and drivers in the app. Leave empty to hide.',str:1},
   {k:'supportPhone',l:'Support phone',h:'For example +1 713 555 0100. Leave empty to hide.',str:1}]}];
 const LABEL={};FIELDS.forEach(g=>g.f.forEach(f=>LABEL[f.k]=f.l.replace(/ \(.*\)/,'')));
-function fmtV(k,v){if(k==='xlMult')return v+'×';if(k==='referralBonus')return money(v);if(k==='longMiles')return v+' mi';if(k==='promoOn'||k==='requireDocs')return v?'on':'off';if(k==='supportEmail'||k==='supportPhone')return v?String(v):'(none)';if(k==='promoCode')return String(v);if(k==='insuranceRate'||k==='quoteLow'||k==='quoteHigh')return +(v*100).toFixed(1)+'%';return money(v);}
+function fmtV(k,v){if(k==='xlMult')return v+'×';if(k==='referralBonus')return money(v);if(k==='longMiles')return v+' mi';if(k==='promoOn'||k==='requireDocs'||k==='requirePhone')return v?'on':'off';if(k==='supportEmail'||k==='supportPhone')return v?String(v):'(none)';if(k==='promoCode')return String(v);if(k==='insuranceRate'||k==='quoteLow'||k==='quoteHigh')return +(v*100).toFixed(1)+'%';return money(v);}
 function setHtml(){
   const c=D.cfg;
   if(!c)return '<div class="card"><b>Settings are not set up yet.</b><div class="mut">Run rydino_config.sql in Supabase, then press Refresh.</div></div>';
@@ -525,7 +549,7 @@ function signOut(msg){S=null;try{localStorage.removeItem(SES);}catch(e){}$('pw')
 $('lf').onsubmit=async e=>{
   e.preventDefault();$('lerr').textContent='';$('lbtn').disabled=true;
   try{
-    setS(await authCall('token?grant_type=password',{email:$('em').value.trim(),password:$('pw').value}));
+    setS(await authCall('token?grant_type=password',withCaptcha({email:$('em').value.trim(),password:$('pw').value},await captchaToken())));
     $('pw').value='';show(true);await load();
   }catch(er){$('lerr').textContent=/invalid/i.test(er.message)?'Email or password is not right.':er.message;}
   $('lbtn').disabled=false;
