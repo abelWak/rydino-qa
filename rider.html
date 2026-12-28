@@ -1934,7 +1934,11 @@ function renderAuth(){
       if(CLOUD.phone&&CLOUD.phone.replace(/\D/g,'')===e164(a.phone).slice(1)){finishSignIn(role,a.phone);return;}   // already verified on this device
       a.busy=true;$('go').textContent='Sending…';
       try{a.vtype=await sendCode(a.phone);a.busy=false;a.fail=false;a.step='code';render();}
-      catch(e){a.busy=false;a.fail=true;render();const m=/provider|disabled|not enabled/i.test(e.message)?'Text-message sign-in is not set up yet.':friendly(e);setErr(m);}
+      catch(e){a.busy=false;a.fail=true;render();const t=String(e&&e.message||'');
+        const m=/unsupported phone provider|phone (provider|signups?|logins?).*(disabled|not enabled)|signups? not allowed/i.test(t)?'Text-message sign-in is not set up yet. Turn on the Phone provider in Supabase.'
+          :/send|provider|sms|twilio|verify/i.test(t)?'We could not send the text. '+t   // Twilio refused: show its reason (trial number, wrong SID, blocked country...)
+          :e.status===429||/rate|too many|seconds/i.test(t)?'Too many tries. Please wait a minute and try again.':t;
+        setErr(m);}
     };
     $('go').onclick=go;ph.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go();}};
     const ap=$('apple'),gg=$('google');if(ap)ap.onclick=gg.onclick=()=>finishSignIn(role,ac.phone||'');
