@@ -274,7 +274,7 @@ function revHtml(d){
     if(!x)return '<div class="row"><div class="l"><b>'+esc(l)+'</b><div class="mut">Not uploaded</div></div></div>';
     const exp=dated?(x.expires_on?(x.expires_on<today()?'<span style="color:var(--bad)">Expired '+esc(x.expires_on)+'</span>':'Expires '+esc(x.expires_on)):'No expiration date'):'';
     return '<div class="row"><div class="l"><b>'+esc(l)+'</b> <span class="pill '+(x.status==='accepted'?'approved':x.status==='rejected'?'suspended':'pending')+'">'+esc(x.status)+'</span>'
-      +'<div class="mut">Uploaded '+esc(fdate(x.uploaded_at))+(exp?' · '+exp:'')+(x.note?' · Reason: '+esc(x.note):'')+'</div></div>'
+      +'<div class="mut">Uploaded '+esc(fdate(x.uploaded_at))+(exp?' · '+exp:'')+(x.note?' · Reason: '+esc(x.note):'')+'</div>'+('ai_status' in x?aiHtml(x):'')+'</div>'
       +'<div class="r"><button class="btn sm ghost" data-view="'+esc(x.path)+'">View</button> '
       +(x.status!=='accepted'?'<button class="btn sm" data-doc="'+esc(x.id)+'" data-ds="accepted">Accept</button> ':'')
       +(x.status!=='rejected'?'<button class="btn sm bad" data-doc="'+esc(x.id)+'" data-ds="rejected">Reject</button>':'')+'</div></div>';}).join('');
@@ -308,6 +308,14 @@ const REASONS={all:['The photo is blurry. Take a new photo in good light.',
   insurance:['The insurance card must show your name and this car.','This insurance card is expired.'],
   vehicle_photo:['The license plate is not visible. Take the photo from the front of the car.','The car does not match the vehicle on your account.']};
 const QLABEL={small:'too small or too far away',dark:'too dark',glare:'glare or flash',blurry:'blurry'};
+function aiHtml(x){const a=x.ai||{},rd=a.read||{},fl=(a.flags||[]).map(esc);
+  const got=[rd.full_name&&'Name: '+esc(rd.full_name),rd.expiration_date&&'Expires: '+esc(rd.expiration_date),rd.license_plate&&'Plate: '+esc(rd.license_plate),rd.vehicle&&esc(rd.vehicle)].filter(Boolean).join(' · ');
+  if(x.ai_status==='passed')return '<div class="ok" style="font-size:13px">AI check passed'+(got?'<br><span class="mut">'+got+'</span>':'')+'</div>';
+  if(x.ai_status==='flagged')return '<div class="wn">AI check: '+fl.join('; ')+'</div>'+(got?'<div class="mut">'+got+'</div>':'');
+  if(x.ai_status==='wrong_type')return '<div style="color:var(--bad);font-size:13px">Rejected automatically: '+(fl[0]||'not the requested document')+'</div>';
+  if(x.ai_status==='skipped')return '<div class="mut">AI check skipped: '+esc(a.error||'file type')+'</div>';
+  if(x.ai_status==='error')return '<div class="mut">AI check could not run: '+esc(a.error||'error')+'</div>';
+  return '<div class="mut">Not checked by AI yet</div>';}
 function askReason(kind){return new Promise(done=>{
   let dl=$('rejdlg');if(dl)dl.remove();dl=document.createElement('dialog');dl.id='rejdlg';
   const L=(REASONS[kind]||[]).concat(REASONS.all);
@@ -338,10 +346,12 @@ function rqTile(d,[k,l,dated]){const x=D.docs.find(y=>y.driver_id===d.id&&y.kind
     +'<div class="th" data-thumb="'+esc(x.path)+'" title="Open full size"><span class="mut">Loading…</span></div>'
     +'<div class="mut">'+(ex?ex+' · ':'')+'uploaded '+esc(fdate(x.uploaded_at))+'</div>'
     +(x.quality?'<div class="wn">Photo check: '+esc(QLABEL[x.quality]||x.quality)+'. The driver uploaded it anyway.</div>':'')
+    +('ai_status' in x?aiHtml(x):'')
     +(x.status==='rejected'&&x.note?'<div class="mut">Reason: '+esc(x.note)+'</div>':'')
     +'<ul class="ck">'+ckList(k,d)+'</ul>'
     +'<div style="display:flex;gap:6px">'+(x.status!=='accepted'?'<button class="btn sm" data-doc="'+esc(x.id)+'" data-ds="accepted">Accept</button>':'')
-    +(x.status!=='rejected'?'<button class="btn sm bad" data-doc="'+esc(x.id)+'" data-ds="rejected">Reject</button>':'')+'</div></div>';}
+    +(x.status!=='rejected'?'<button class="btn sm bad" data-doc="'+esc(x.id)+'" data-ds="rejected">Reject</button>':'')
+    +('ai_status' in x?'<button class="btn sm ghost" data-ai="'+esc(x.id)+'">'+(x.ai_status?'Check again':'Check with AI')+'</button>':'')+'</div></div>';}
 function rqHtml(){
   if(D.docs==null)return '<div class="card mut">Driver documents are not set up yet. Run safety.sql in Supabase, then press Refresh.</div>';
   const pend=D.docs.filter(x=>x.status==='pending'),by={};
@@ -364,6 +374,12 @@ const THUMB={};
 async function thumbUrl(p){const c=THUMB[p];if(c&&c.t>Date.now()-8*60e3)return c.u;const u=await signedUrl(p);THUMB[p]={u,t:Date.now()};return u;}
 function bindRq(){
   $('view').querySelectorAll('button[data-doc]').forEach(b=>b.onclick=()=>reviewDoc(b));
+  $('view').querySelectorAll('button[data-ai]').forEach(b=>b.onclick=async()=>{b.disabled=true;b.textContent='Checking…';
+    try{await ensureTok();const r=await fetch(SB+'/functions/v1/check-document',{method:'POST',headers:{apikey:KEY,Authorization:'Bearer '+S.tok,'Content-Type':'application/json'},body:JSON.stringify({doc_id:b.dataset.ai})});
+      if(r.status===404)throw new Error('The AI check is not set up yet. Deploy the check-document function in Supabase.');
+      const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('error '+r.status));
+      if(j.status==='error')alert('The AI check could not run. Check that ANTHROPIC_API_KEY is set in Supabase Edge Function secrets.');
+      await load();}catch(e){alert(e.message);b.disabled=false;b.textContent='Check with AI';}});
   $('view').querySelectorAll('button[data-acc]').forEach(b=>b.onclick=async()=>{
     const L=D.docs.filter(x=>x.driver_id===b.dataset.acc&&x.status==='pending');
     if(!confirm('Accept all '+L.length+' waiting documents? Only do this after checking each one.'))return;

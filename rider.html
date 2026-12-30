@@ -1095,8 +1095,13 @@ async function uploadDoc(m,file,exp,qual){
   await storageUpload(path,blob);
   const args={p_kind:m.k,p_path:path,p_expires:m.dated?exp:null};
   try{await api('POST','rpc/save_driver_document',qual?Object.assign({p_quality:qual},args):args);}
-  catch(e){if(qual&&/PGRST202|save_driver_document/.test(String(e&&e.message)))await api('POST','rpc/save_driver_document',args);else throw e;}
-  await loadChecks();}
+  catch(e){if(qual&&/PGRST202|save_driver_document/.test(String(e&&e.message)))await api('POST','rpc/save_driver_document',args);else throw e;}}
+const AI_MSG={};
+async function aiCheck(kind){   // ask Rydino to read the document; null when the check isn't set up or fails
+  try{await ensureTok();
+    const r=await fetch(SB.url+'/functions/v1/check-document',{method:'POST',headers:{apikey:SB.key,Authorization:'Bearer '+CLOUD.tok,'Content-Type':'application/json'},
+      body:JSON.stringify({kind}),signal:AbortSignal.timeout?AbortSignal.timeout(60000):undefined});
+    return r.ok?await r.json():null;}catch(e){return null;}}
 function docsScreen(phone,full){
   const top=`<div class="row"><button class="btn ghost" id="back" style="width:auto;padding:8px 14px">‹ Back</button><h2 class="grow">Documents</h2></div>`;
   let body='';
@@ -1123,6 +1128,7 @@ function docsScreen(phone,full){
           <p class="muted" style="margin:0">${m.hint}</p>
           <p class="muted" style="margin:0;font-size:13px">Tip: ${DOC_TIPS[m.k]}</p>
           ${d&&d.status==='rejected'&&d.note?`<p class="err" style="margin:0">Rydino says: ${esc(d.note)}</p>`:''}
+          ${AI_MSG[m.k]&&!(d&&d.status==='rejected')?`<p class="err" style="margin:0">${esc(AI_MSG[m.k])}</p>`:''}
           ${m.dated?`<label class="muted" for="exp_${m.k}">Expiration date</label><input id="exp_${m.k}" type="date" min="${chkToday()}" value="${esc(d&&d.expires_on||'')}" style="font:500 15px var(--body);padding:10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink)">`:''}
           <input id="file_${m.k}" type="file" accept="image/*,application/pdf" hidden>
           <p class="err" id="err_${m.k}" role="alert" style="margin:0"></p>
@@ -1156,7 +1162,14 @@ function docsScreen(phone,full){
     const qw=document.getElementById('qw_'+m.k);
     const send=async(f,qual)=>{qw.style.display='none';up.style.display='';
       up.disabled=true;up.textContent='Uploading…';
-      try{await uploadDoc(m,f,ex?ex.value:null,qual);showToast('Uploaded',esc(m.t)+' sent. Rydino will review it.',()=>{});}
+      try{await uploadDoc(m,f,ex?ex.value:null,qual);
+        up.textContent='Checking your document…';delete AI_MSG[m.k];
+        const res=await aiCheck(m.k);
+        if(res&&res.status==='flagged'&&res.message)AI_MSG[m.k]=res.message;
+        await loadChecks();
+        if(res&&res.status==='wrong_type')showToast('Not the right document',esc(res.message||'Upload the document that was asked for.'),()=>{});
+        else if(AI_MSG[m.k])showToast('Uploaded, with a problem',esc(AI_MSG[m.k]),()=>{});
+        else showToast('Uploaded',esc(m.t)+' sent. Rydino will review it.',()=>{});}
       catch(x){const t=String(x&&x.message||'');er.textContent=/too big/.test(t)?t:/"message":"/.test(t)?errText(x):'Upload failed. Check your connection and try again.';
         up.disabled=false;up.textContent='Try again';}};
     fi.onchange=async()=>{const f=fi.files&&fi.files[0];if(!f)return;fi.value='';
