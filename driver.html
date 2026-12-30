@@ -1127,8 +1127,8 @@ function docsScreen(phone,full){
           <input id="file_${m.k}" type="file" accept="image/*,application/pdf" hidden>
           <p class="err" id="err_${m.k}" role="alert" style="margin:0"></p>
           <div id="qw_${m.k}" style="border:1px solid var(--line);border-radius:10px;padding:10px;display:none;flex-direction:column;gap:8px"><b id="qwt_${m.k}"></b>
-            <span class="muted">A clear photo gets approved faster. A photo Rydino can't read will be rejected and you'll have to upload it again.</span>
-            <button class="btn main" id="qre_${m.k}">Take a new photo</button><button class="btn ghost" id="qan_${m.k}">Upload anyway</button></div>
+            <span class="muted">This photo can't be sent. Take a new one: lay the document flat in good light, hold the phone steady and fill the picture with it.</span>
+            <button class="btn main" id="qre_${m.k}">Take a new photo</button><button class="btn ghost" id="qcl_${m.k}">Cancel</button></div>
           <button class="btn ${d?'ghost':'main'}" id="up_${m.k}">${d?'Upload a new photo':'Upload photo'}</button></div>`;}).join('')}
       <p class="demo">Your documents are private. Only the Rydino team can see them.</p>`;
   }
@@ -1166,7 +1166,7 @@ function docsScreen(phone,full){
       if(!q){send(f,null);return;}
       document.getElementById('qwt_'+m.k).textContent=QWARN[q];qw.style.display='flex';up.style.display='none';
       document.getElementById('qre_'+m.k).onclick=()=>{qw.style.display='none';up.style.display='';fi.click();};
-      document.getElementById('qan_'+m.k).onclick=()=>send(f,q);};
+      document.getElementById('qcl_'+m.k).onclick=()=>{qw.style.display='none';up.style.display='';};};
   });
 }
 function bgHtml(){
