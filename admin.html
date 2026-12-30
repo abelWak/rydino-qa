@@ -47,6 +47,16 @@ label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}
 h3{margin:0 0 4px;font-size:16px}
 .pv .row{padding:7px 0}
 .ok{color:var(--ok)}
+.rq{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:10px}
+.dt{border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.dt .th{height:150px;border-radius:8px;background:var(--bg);display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:zoom-in}
+.dt .th img{max-width:100%;max-height:100%;object-fit:contain}
+.dt .ck{font-size:12px;color:var(--mut);margin:0;padding-left:16px}
+.wn{color:var(--warn);font-size:13px}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);max-width:460px;width:calc(100% - 32px)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog label.opt{display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:14px;margin:8px 0}
+dialog label.opt input{width:auto;margin-top:3px}
 </style></head>
 <body><div class="wrap">
 
@@ -148,7 +158,7 @@ async function load(){
 function tabs(){
   const pend=D.drivers.filter(d=>d.status==='pending').length;
   const unpaid=D.bal.filter(b=>b.status!=='paid').length;
-  const T=[['overview','Overview'],['trips','Trips'],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['check','Price check'],['airports','Airport fees'],['referrals','Referrals'+(D.refs&&D.refs.filter(r=>r.status!=='paid').length?' ('+D.refs.filter(r=>r.status!=='paid').length+')':'')],['safety','Safety'+(D.reps&&D.reps.filter(r=>r.status==='open').length?' ('+D.reps.filter(r=>r.status==='open').length+' open)':'')],['waitlist','Waitlist'+(D.wait&&D.wait.length?' ('+D.wait.length+')':'')],['settings','Settings']];
+  const T=[['overview','Overview'],['trips','Trips'],['review','Review'+(D.docs&&D.docs.filter(x=>x.status==='pending').length?' ('+D.docs.filter(x=>x.status==='pending').length+')':'')],['drivers','Drivers'+(pend?' ('+pend+' new)':'')],['payouts','Payouts'+(unpaid?' ('+unpaid+')':'')],['check','Price check'],['airports','Airport fees'],['referrals','Referrals'+(D.refs&&D.refs.filter(r=>r.status!=='paid').length?' ('+D.refs.filter(r=>r.status!=='paid').length+')':'')],['safety','Safety'+(D.reps&&D.reps.filter(r=>r.status==='open').length?' ('+D.reps.filter(r=>r.status==='open').length+' open)':'')],['waitlist','Waitlist'+(D.wait&&D.wait.length?' ('+D.wait.length+')':'')],['settings','Settings']];
   $('tabs').innerHTML=T.map(([k,l])=>'<button class="tab'+(k===TAB?' on':'')+'" data-t="'+k+'">'+esc(l)+'</button>').join('');
   $('tabs').querySelectorAll('.tab').forEach(b=>b.onclick=()=>{TAB=b.dataset.t;render();});
 }
@@ -158,6 +168,7 @@ function render(){
   if(TAB==='overview')v.innerHTML=ovHtml();
   else if(TAB==='trips'){v.innerHTML=tripsShell();bindTrips();drawTrips();}
   else if(TAB==='drivers'){v.innerHTML=drvHtml();bindDrv();}
+  else if(TAB==='review'){v.innerHTML=rqHtml();bindRq();}
   else if(TAB==='payouts'){v.innerHTML=payHtml();bindPay();}
   else if(TAB==='check'){v.innerHTML=pcHtml();bindPc();}
   else if(TAB==='airports'){v.innerHTML=apHtml();bindAp();}
@@ -282,12 +293,89 @@ async function signedUrl(path){
 function bindRev(){
   $('view').querySelectorAll('button[data-view]').forEach(b=>b.onclick=async()=>{const w=window.open('about:blank','_blank');
     try{const u=await signedUrl(b.dataset.view);if(w)w.location=u;else location.href=u;}catch(e){if(w)w.close();alert(e.message);}});
-  $('view').querySelectorAll('button[data-doc]').forEach(b=>b.onclick=async()=>{let note=null;
-    if(b.dataset.ds==='rejected'){note=prompt('Why is it rejected? The driver will see this, e.g. "Photo is blurry" or "Name does not match".');if(note==null)return;if(!note.trim()){alert('Please give a reason.');return;}}
-    b.disabled=true;try{await api('POST','rpc/admin_review_document',{p_id:b.dataset.doc,p_status:b.dataset.ds,p_note:note});await load();}catch(e){alert('Could not save: '+e.message);b.disabled=false;}});
+  $('view').querySelectorAll('button[data-doc]').forEach(b=>b.onclick=()=>reviewDoc(b));
   const bs=$('bgsave');if(bs)bs.onclick=async()=>{const st=$('bgs').value;
     if(st==='failed'&&!confirm('Mark this background check as failed? The driver will be paused.'))return;
     bs.disabled=true;try{await api('POST','rpc/admin_set_background',{p_driver:bs.dataset.drv,p_status:st,p_provider:$('bgp').value,p_note:$('bgn').value});await load();}catch(e){alert('Could not save: '+e.message);bs.disabled=false;}};}
+/* ---------- review queue: pending documents side by side, reasons, expiring soon ---------- */
+const REASONS={all:['The photo is blurry. Take a new photo in good light.',
+    'Part of the document is cut off. All four corners must be in the picture.',
+    'Glare or flash covers part of the document. Take it again without flash.',
+    'The expiration date you entered does not match the document.',
+    'This is the wrong document.'],
+  license:['The name does not match your Rydino account.','This license is expired.','We need the front of the license.'],
+  registration:['The plate on the registration does not match the plate on your account.','This registration is expired.'],
+  insurance:['The insurance card must show your name and this car.','This insurance card is expired.'],
+  vehicle_photo:['The license plate is not visible. Take the photo from the front of the car.','The car does not match the vehicle on your account.']};
+const QLABEL={small:'too small or too far away',dark:'too dark',glare:'glare or flash',blurry:'blurry'};
+function askReason(kind){return new Promise(done=>{
+  let dl=$('rejdlg');if(dl)dl.remove();dl=document.createElement('dialog');dl.id='rejdlg';
+  const L=(REASONS[kind]||[]).concat(REASONS.all);
+  dl.innerHTML='<form method="dialog"><h3>Why is it rejected?</h3><div class="mut">The driver sees this message and can upload a new one.</div>'
+    +L.map((t,i)=>'<label class="opt"><input type="radio" name="rr" value="'+i+'"'+(i?'':' checked')+'><span>'+esc(t)+'</span></label>').join('')
+    +'<label class="opt"><input type="radio" name="rr" value="x"><span>Other</span></label><input id="rrx" maxlength="200" placeholder="Type the reason">'
+    +'<div class="err" id="rrerr"></div><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn ghost" value="cancel">Cancel</button><button class="btn bad" id="rrok" value="ok">Reject</button></div></form>';
+  document.body.appendChild(dl);
+  dl.querySelector('#rrx').oninput=()=>{dl.querySelector('input[value="x"]').checked=true;};
+  dl.querySelector('#rrx').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();dl.querySelector('#rrok').click();}};
+  dl.querySelector('#rrok').onclick=e=>{const v=dl.querySelector('input[name="rr"]:checked').value,t=v==='x'?dl.querySelector('#rrx').value.trim():L[+v];
+    if(!t){e.preventDefault();dl.querySelector('#rrerr').textContent='Type the reason.';return;}dl.dataset.note=t;};
+  dl.onclose=()=>{const t=dl.returnValue==='ok'?dl.dataset.note:null;dl.remove();done(t||null);};
+  dl.showModal();});}
+async function reviewDoc(b){let note=null;
+  if(b.dataset.ds==='rejected'){const x=D.docs.find(y=>y.id===b.dataset.doc);note=await askReason(x&&x.kind);if(!note)return;}
+  b.disabled=true;try{await api('POST','rpc/admin_review_document',{p_id:b.dataset.doc,p_status:b.dataset.ds,p_note:note});await load();}catch(e){alert('Could not save: '+e.message);b.disabled=false;}}
+const soon=()=>new Date(Date.now()+30*864e5).toLocaleDateString('en-CA',{timeZone:'America/Chicago'});
+function ckList(k,d){const nm=esc(d.name||'the driver'),pl=esc(d.plate||'the plate on file'),vh=esc(d.vehicle||'the car on file');
+  return {license:['Name is '+nm,'Expiration date matches','Front of the license, readable'],
+    registration:['Plate is '+pl,'Expiration date matches'],
+    insurance:['Shows '+nm+' and '+vh,'Policy dates are current'],
+    vehicle_photo:['Plate '+pl+' is visible','Car is '+vh]}[k].map(t=>'<li>'+t+'</li>').join('');}
+function rqTile(d,[k,l,dated]){const x=D.docs.find(y=>y.driver_id===d.id&&y.kind===k);
+  if(!x)return '<div class="dt"><b>'+esc(l)+'</b><div class="th mut">Not uploaded</div></div>';
+  const ex=dated?(x.expires_on?(x.expires_on<today()?'<span style="color:var(--bad)">Expired '+esc(x.expires_on)+'</span>':x.expires_on<=soon()?'<span class="wn">Expires '+esc(x.expires_on)+' (soon)</span>':'Expires '+esc(x.expires_on)):'<span style="color:var(--bad)">No expiration date</span>'):'';
+  return '<div class="dt"><div><b>'+esc(l)+'</b> <span class="pill '+(x.status==='accepted'?'approved':x.status==='rejected'?'suspended':'pending')+'">'+esc(x.status)+'</span></div>'
+    +'<div class="th" data-thumb="'+esc(x.path)+'" title="Open full size"><span class="mut">Loading…</span></div>'
+    +'<div class="mut">'+(ex?ex+' · ':'')+'uploaded '+esc(fdate(x.uploaded_at))+'</div>'
+    +(x.quality?'<div class="wn">Photo check: '+esc(QLABEL[x.quality]||x.quality)+'. The driver uploaded it anyway.</div>':'')
+    +(x.status==='rejected'&&x.note?'<div class="mut">Reason: '+esc(x.note)+'</div>':'')
+    +'<ul class="ck">'+ckList(k,d)+'</ul>'
+    +'<div style="display:flex;gap:6px">'+(x.status!=='accepted'?'<button class="btn sm" data-doc="'+esc(x.id)+'" data-ds="accepted">Accept</button>':'')
+    +(x.status!=='rejected'?'<button class="btn sm bad" data-doc="'+esc(x.id)+'" data-ds="rejected">Reject</button>':'')+'</div></div>';}
+function rqHtml(){
+  if(D.docs==null)return '<div class="card mut">Driver documents are not set up yet. Run safety.sql in Supabase, then press Refresh.</div>';
+  const pend=D.docs.filter(x=>x.status==='pending'),by={};
+  pend.forEach(x=>{if(!by[x.driver_id]||x.uploaded_at<by[x.driver_id])by[x.driver_id]=x.uploaded_at;});
+  const L=Object.keys(by).sort((a,b)=>String(by[a]).localeCompare(String(by[b]))).map(id=>D.drivers.find(d=>d.id===id)).filter(Boolean);
+  const q=L.length?L.map(d=>{const np=pend.filter(x=>x.driver_id===d.id).length;
+    return '<div class="card"><div class="row" style="border:0;padding-top:0"><div class="l"><b>'+esc(d.name||'Unnamed driver')+'</b>'+(d.code?' <span class="mut">'+esc(d.code)+'</span>':'')+' <span class="pill '+esc(d.status)+'">'+esc(d.status)+'</span>'
+      +'<div class="mut">'+esc([d.vehicle,d.plate,d.phone].filter(Boolean).join(' · ')||'No vehicle details')+' · background check: '+esc(BG[d.bg_status]||d.bg_status||'Not started')+' · waiting since '+esc(fdate(by[d.id]))+'</div></div>'
+      +'<div class="r">'+(np>1?'<button class="btn sm" data-acc="'+esc(d.id)+'">Accept all '+np+' waiting</button>':'')+'</div></div>'
+      +'<div class="rq">'+DOCK.map(m=>rqTile(d,m)).join('')+'</div></div>';}).join('')
+    :'<div class="card empty">No documents waiting for review.</div>';
+  const t=today(),s30=soon();
+  const ex=D.docs.filter(x=>x.status==='accepted'&&x.expires_on&&x.expires_on<=s30).sort((a,b)=>a.expires_on.localeCompare(b.expires_on));
+  const exr=ex.length?'<div class="card"><h3>Expiring or expired</h3><div class="mut">Accepted documents that expire in the next 30 days. Drivers see a reminder in the app, and an expired document stops them from taking rides until they upload a new one.</div>'
+    +ex.map(x=>{const d=D.drivers.find(y=>y.id===x.driver_id)||{},l=(DOCK.find(m=>m[0]===x.kind)||[,x.kind])[1];
+      return '<div class="row"><div class="l"><b>'+esc(d.name||'Driver')+'</b> · '+esc(l)+'<div class="mut">'+esc([d.phone,d.code].filter(Boolean).join(' · '))+'</div></div><div class="r">'
+        +(x.expires_on<t?'<span style="color:var(--bad)">Expired '+esc(x.expires_on)+'</span>':'<span class="wn">Expires '+esc(x.expires_on)+'</span>')+'</div></div>';}).join('')+'</div>':'';
+  return '<div class="mut" style="margin-top:8px">Oldest first. Check each item in the list under the photo, then accept or reject. Click a photo to open it full size.</div>'+q+exr;}
+const THUMB={};
+async function thumbUrl(p){const c=THUMB[p];if(c&&c.t>Date.now()-8*60e3)return c.u;const u=await signedUrl(p);THUMB[p]={u,t:Date.now()};return u;}
+function bindRq(){
+  $('view').querySelectorAll('button[data-doc]').forEach(b=>b.onclick=()=>reviewDoc(b));
+  $('view').querySelectorAll('button[data-acc]').forEach(b=>b.onclick=async()=>{
+    const L=D.docs.filter(x=>x.driver_id===b.dataset.acc&&x.status==='pending');
+    if(!confirm('Accept all '+L.length+' waiting documents? Only do this after checking each one.'))return;
+    b.disabled=true;try{for(const x of L)await api('POST','rpc/admin_review_document',{p_id:x.id,p_status:'accepted',p_note:null});}catch(e){alert('Could not save: '+e.message);}
+    await load();});
+  $('view').querySelectorAll('[data-thumb]').forEach(async el=>{const p=el.dataset.thumb;
+    el.onclick=async()=>{const w=window.open('about:blank','_blank');try{const u=await thumbUrl(p);if(w)w.location=u;else location.href=u;}catch(e){if(w)w.close();alert(e.message);}};
+    try{const u=await thumbUrl(p);
+      if(/\.pdf$/i.test(p)){el.innerHTML='<span class="btn sm ghost">PDF: open</span>';return;}
+      const im=new Image();im.alt='Document photo';im.onload=()=>{el.innerHTML='';el.appendChild(im);};
+      im.onerror=()=>{el.innerHTML='<span class="btn sm ghost">Open file</span>';};im.src=u;}
+    catch(e){el.innerHTML='<span class="mut">Could not load</span>';}});}
 /* ---------- driver referrals: bonus owed to referring drivers, by month ---------- */
 function refHtml(){
   if(D.refs==null)return '<div class="card"><b>Referrals are not set up yet.</b><div class="mut">Run referrals.sql in Supabase, then press Refresh.</div></div>';
