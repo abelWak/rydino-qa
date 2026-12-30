@@ -151,6 +151,8 @@ drop trigger if exists rydino_quote_docs on public.ride_quotes;
 create trigger rydino_quote_docs before insert on public.ride_quotes for each row execute function public.rydino_quote_docs();
 
 -- ---------- driver functions ----------
+-- (doc_quality.sql replaces this with a version that also records photo check warnings)
+drop function if exists public.save_driver_document(text, text, date, text);
 create or replace function public.save_driver_document(p_kind text, p_path text, p_expires date default null)
  returns boolean language plpgsql security definer set search_path to 'public'
 as $$

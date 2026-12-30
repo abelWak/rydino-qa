@@ -1026,9 +1026,30 @@ const DOCS=[
   {k:'registration',t:'Vehicle registration',dated:true,hint:'Your registration card or windshield sticker for this car.'},
   {k:'insurance',t:'Insurance card',dated:true,hint:'Must show your name and this car.'},
   {k:'vehicle_photo',t:'Vehicle photo',dated:false,hint:'The front of the car with the license plate clearly visible.'}];
+const DOC_TIPS={license:'Lay it flat on a dark surface in good light. All four corners in the picture, no flash, no glare.',
+  registration:'Lay it flat in good light. All four corners in the picture and every word readable.',
+  insurance:'Your name, this car and the policy dates must be readable. A screenshot from your insurance app is fine.',
+  vehicle_photo:'Stand about 10 feet in front of the car in daylight. The whole car and the plate must be in the picture.'};
+const QWARN={small:'This photo is too small or taken from too far away.',dark:'This photo is too dark.',
+  glare:'Part of this photo is washed out by glare or flash.',blurry:'This photo looks blurry.'};
+function chkSoon(){return new Date(Date.now()+30*864e5).toLocaleDateString('en-CA',{timeZone:'America/Chicago'});}
+function expSoonDocs(){return DOCS.filter(m=>{const d=docOf(m.k);return m.dated&&d&&d.status!=='rejected'&&d.expires_on&&d.expires_on>=chkToday()&&d.expires_on<=chkSoon();});}
+async function photoCheck(file){   // '' when the photo looks fine, else a QWARN key
+  if(!/^image\/(jpeg|png|webp)$/.test(file.type))return '';
+  let bm;try{bm=await createImageBitmap(file);}catch(e){return '';}
+  if(Math.min(bm.width,bm.height)<600)return 'small';
+  const k=Math.min(1,800/Math.max(bm.width,bm.height)),w=Math.max(3,Math.round(bm.width*k)),h=Math.max(3,Math.round(bm.height*k));
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(bm,0,0,w,h);
+  const px=x.getImageData(0,0,w,h).data,g=new Float32Array(w*h);let sum=0,hot=0;
+  for(let i=0;i<w*h;i++){const v=0.299*px[i*4]+0.587*px[i*4+1]+0.114*px[i*4+2];g[i]=v;sum+=v;if(v>=250)hot++;}
+  if(sum/(w*h)<55)return 'dark';
+  if(hot/(w*h)>0.25)return 'glare';
+  let s1=0,s2=0,n=0;
+  for(let y=1;y<h-1;y++)for(let i=y*w+1;i<y*w+w-1;i++){const l=g[i-1]+g[i+1]+g[i-w]+g[i+w]-4*g[i];s1+=l;s2+=l*l;n++;}
+  return s2/n-(s1/n)*(s1/n)<20?'blurry':'';}
 async function loadChecks(){
   if(!CLOUD.on||APP==='rider'||_chkBusy)return;_chkBusy=true;
-  try{CHK=await api('POST','rpc/my_driver_checks',{});CHK_ERR='';}
+  try{CHK=await api('POST','rpc/my_driver_checks',{});CHK_ERR=CHK?'':'error';}
   catch(e){CHK=null;CHK_ERR=/PGRST202|my_driver_checks/.test(String(e&&e.message))?'setup':'error';}
   finally{_chkBusy=false;}
   if(mode==='driver'&&['ddocs','daccount','offline'].includes(D.step))render();
@@ -1040,6 +1061,7 @@ function docPill(m){const d=docOf(m.k);
   if(d.status==='rejected')return ['Rejected','warn'];
   if(m.dated&&(!d.expires_on||d.expires_on<chkToday()))return ['Expired','warn'];
   if(d.status==='pending')return ['Waiting for review',''];
+  if(m.dated&&d.expires_on<=chkSoon())return ['Expires soon','warn'];
   return ['Accepted',''];}
 function driverGate(){   // null when the driver may go online
   if(!CHK)return null;
@@ -1047,7 +1069,7 @@ function driverGate(){   // null when the driver may go online
   if(CHK.required&&!CHK.ready)return 'Finish your documents and background check to start driving.';
   if(CHK.status!=='approved')return 'Your documents are in. Rydino will approve your account soon.';
   return null;}
-function gateLabel(){if(!CHK)return '';if(CHK.status==='suspended')return 'Paused';if(CHK.required&&!CHK.ready)return 'Action needed';if(CHK.status!=='approved')return 'In review';return 'Approved';}
+function gateLabel(){if(!CHK)return '';if(CHK.status==='suspended')return 'Paused';if(CHK.required&&!CHK.ready)return 'Action needed';if(CHK.status!=='approved')return 'In review';return expSoonDocs().length?'Expires soon':'Approved';}
 function ratingTxt(){return CHK&&CHK.rating?(+CHK.rating).toFixed(1):'New';}
 function supportHtml(){
   if(!SUPPORT.email&&!SUPPORT.phone)return '';
@@ -1064,14 +1086,16 @@ async function storageUpload(path,blob){
   const r=await fetch(SB.url+'/storage/v1/object/driver-docs/'+path,{method:'POST',
     headers:{apikey:SB.key,Authorization:'Bearer '+CLOUD.tok,'Content-Type':blob.type||'application/octet-stream','x-upsert':'false'},body:blob});
   if(!r.ok)throw new Error('upload '+r.status+' '+(await r.text()).slice(0,160));}
-async function uploadDoc(m,file,exp){
+async function uploadDoc(m,file,exp,qual){
   if(file.size>25*1024*1024)throw new Error('This file is too big. Use a photo under 10 MB.');
   const blob=await shrinkImage(file);
   if(blob.size>10*1024*1024)throw new Error('This file is too big. Use a photo under 10 MB.');
   const ext=blob.type==='application/pdf'?'pdf':blob.type==='image/png'?'png':blob.type==='image/webp'?'webp':/heic|heif/.test(blob.type)?'heic':'jpg';
   const path=CLOUD.uid+'/'+m.k+'-'+Date.now()+'.'+ext;
   await storageUpload(path,blob);
-  await api('POST','rpc/save_driver_document',{p_kind:m.k,p_path:path,p_expires:m.dated?exp:null});
+  const args={p_kind:m.k,p_path:path,p_expires:m.dated?exp:null};
+  try{await api('POST','rpc/save_driver_document',qual?Object.assign({p_quality:qual},args):args);}
+  catch(e){if(qual&&/PGRST202|save_driver_document/.test(String(e&&e.message)))await api('POST','rpc/save_driver_document',args);else throw e;}
   await loadChecks();}
 function docsScreen(phone,full){
   const top=`<div class="row"><button class="btn ghost" id="back" style="width:auto;padding:8px 14px">‹ Back</button><h2 class="grow">Documents</h2></div>`;
@@ -1084,7 +1108,8 @@ function docsScreen(phone,full){
     const gate=driverGate(),miss=(CHK.missing||[]);
     body=`<div class="card" style="padding:14px;border:1px solid var(--line);border-radius:14px">
         <b>${gate?esc(gate):'You are approved to drive.'}</b>
-        ${miss.length&&CHK.required?'<ul style="margin:8px 0 0 18px;padding:0">'+miss.map(x=>'<li class="muted">'+esc(x.charAt(0).toUpperCase()+x.slice(1))+'</li>').join('')+'</ul>':''}</div>
+        ${miss.length&&CHK.required?'<ul style="margin:8px 0 0 18px;padding:0">'+miss.map(x=>'<li class="muted">'+esc(x.charAt(0).toUpperCase()+x.slice(1))+'</li>').join('')+'</ul>':''}
+        ${expSoonDocs().map(m=>'<p class="err" style="margin:8px 0 0">Your '+esc(m.t.toLowerCase())+' expires on '+esc(docOf(m.k).expires_on)+'. Upload the new one before then to keep driving.</p>').join('')}</div>
       <h3>Your vehicle</h3>
       <label class="field" for="dveh"><input id="dveh" type="text" maxlength="60" placeholder="Make, model, color (e.g. Toyota Camry, silver)" value="${esc(CHK.vehicle||'')}" style="border:0;background:transparent;color:var(--ink);font:500 15px var(--body);flex:1;min-width:0"></label>
       <label class="field" for="dplate"><input id="dplate" type="text" maxlength="10" placeholder="License plate" value="${esc(CHK.plate||'')}" style="border:0;background:transparent;color:var(--ink);font:500 15px var(--body);flex:1;min-width:0;text-transform:uppercase"></label>
@@ -1096,10 +1121,14 @@ function docsScreen(phone,full){
         return `<div style="border-top:1px solid var(--line);padding:12px 0;display:flex;flex-direction:column;gap:8px" data-doc="${m.k}">
           <div class="row" style="gap:8px"><b class="grow">${m.t}</b><span class="pill ${cls}">${pl}</span></div>
           <p class="muted" style="margin:0">${m.hint}</p>
+          <p class="muted" style="margin:0;font-size:13px">Tip: ${DOC_TIPS[m.k]}</p>
           ${d&&d.status==='rejected'&&d.note?`<p class="err" style="margin:0">Rydino says: ${esc(d.note)}</p>`:''}
           ${m.dated?`<label class="muted" for="exp_${m.k}">Expiration date</label><input id="exp_${m.k}" type="date" min="${chkToday()}" value="${esc(d&&d.expires_on||'')}" style="font:500 15px var(--body);padding:10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink)">`:''}
           <input id="file_${m.k}" type="file" accept="image/*,application/pdf" hidden>
           <p class="err" id="err_${m.k}" role="alert" style="margin:0"></p>
+          <div id="qw_${m.k}" style="border:1px solid var(--line);border-radius:10px;padding:10px;display:none;flex-direction:column;gap:8px"><b id="qwt_${m.k}"></b>
+            <span class="muted">A clear photo gets approved faster. A photo Rydino can't read will be rejected and you'll have to upload it again.</span>
+            <button class="btn main" id="qre_${m.k}">Take a new photo</button><button class="btn ghost" id="qan_${m.k}">Upload anyway</button></div>
           <button class="btn ${d?'ghost':'main'}" id="up_${m.k}">${d?'Upload a new photo':'Upload photo'}</button></div>`;}).join('')}
       <p class="demo">Your documents are private. Only the Rydino team can see them.</p>`;
   }
@@ -1124,11 +1153,20 @@ function docsScreen(phone,full){
       if(ex&&!ex.value){er.textContent='Enter the expiration date first.';ex.focus();return;}
       if(ex&&ex.value<chkToday()){er.textContent='This document has expired. Upload a current one.';return;}
       fi.click();};
-    fi.onchange=async()=>{const f=fi.files&&fi.files[0];if(!f)return;
+    const qw=document.getElementById('qw_'+m.k);
+    const send=async(f,qual)=>{qw.style.display='none';up.style.display='';
       up.disabled=true;up.textContent='Uploading…';
-      try{await uploadDoc(m,f,ex?ex.value:null);showToast('Uploaded',esc(m.t)+' sent. Rydino will review it.',()=>{});}
+      try{await uploadDoc(m,f,ex?ex.value:null,qual);showToast('Uploaded',esc(m.t)+' sent. Rydino will review it.',()=>{});}
       catch(x){const t=String(x&&x.message||'');er.textContent=/too big/.test(t)?t:/"message":"/.test(t)?errText(x):'Upload failed. Check your connection and try again.';
         up.disabled=false;up.textContent='Try again';}};
+    fi.onchange=async()=>{const f=fi.files&&fi.files[0];if(!f)return;fi.value='';
+      up.disabled=true;up.textContent='Checking photo…';
+      const q=await photoCheck(f).catch(()=>'');
+      up.disabled=false;up.textContent=docOf(m.k)?'Upload a new photo':'Upload photo';
+      if(!q){send(f,null);return;}
+      document.getElementById('qwt_'+m.k).textContent=QWARN[q];qw.style.display='flex';up.style.display='none';
+      document.getElementById('qre_'+m.k).onclick=()=>{qw.style.display='none';up.style.display='';fi.click();};
+      document.getElementById('qan_'+m.k).onclick=()=>send(f,q);};
   });
 }
 function bgHtml(){
@@ -1147,9 +1185,12 @@ function bgHtml(){
 /* ---------- IDs and driver referrals ---------- */
 let CODES=null;
 function normCode(v){const m=/^(?:DRI-?)?0*([0-9]{1,7})$/.exec(String(v||'').toUpperCase().replace(/\s/g,''));return m&&+m[1]>0?'DRI-'+m[1].padStart(7,'0'):null;}
+let _codesBusy=false;
 async function loadCodes(){
-  if(!CLOUD.on)return;
-  try{CODES=await api('POST','rpc/my_codes',{});}catch(e){CODES=null;return;}
+  if(!CLOUD.on||_codesBusy)return;
+  _codesBusy=true;
+  try{CODES=await api('POST','rpc/my_codes',{});}catch(e){CODES=null;}finally{_codesBusy=false;}
+  if(!CODES)return;   // profile not created yet: don't redraw, or the account screen would ask again in a loop
   const ac=ACCT.driver;
   if(APP!=='rider'&&ac.in&&ac.refCode&&!ac.refDone&&CODES&&CODES.driver_code){   // referral entered at sign-up: attach it now that the account exists
     try{const nm=await api('POST','rpc/set_referral_code',{p_code:ac.refCode});ac.refDone=true;ac.refErr='';saveStore();showToast('Referral added','You were referred by '+esc(nm)+'.',()=>{});CODES=await api('POST','rpc/my_codes',{});}
